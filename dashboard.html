@@ -1,0 +1,113 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Driver training calendar</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f5ef;color:#1c352c;font:15px "Instrument Sans",system-ui,sans-serif}header{background:#183e33;color:#fff;padding:18px max(5vw,20px);display:flex;align-items:center;justify-content:space-between}header b{font-size:20px}main{max-width:1250px;margin:auto;padding:36px 5vw}h1{font:normal clamp(34px,5vw,60px) Georgia;margin:0 0 18px}h2{font:normal 26px Georgia;margin:0 0 16px}section,article{background:white;border:1px solid #d7ded3;padding:22px;margin:16px 0;border-radius:10px}button,input,select{font:inherit;padding:8px 12px;border:1px solid #a9b8ad;border-radius:5px}button{background:#205442;color:white;cursor:pointer}button:disabled{opacity:.5}label{display:inline-flex;align-items:center;gap:6px;margin:4px}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.stat{font:32px Georgia}.scroll{max-height:340px;overflow:auto}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:8px;border-bottom:1px solid #e0e5dc}th{position:sticky;top:0;background:white}small,summary{color:#475c50}summary{cursor:pointer}#status{position:sticky;bottom:8px;background:#183e33;color:white;border-radius:6px;padding:10px;display:none}svg{width:100%}pre{white-space:pre-wrap;overflow-wrap:anywhere}@media(max-width:750px){.grid{grid-template-columns:1fr}main{padding:20px 12px}section{padding:14px}}
+nav{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:24px}nav a{padding:8px 14px;border-radius:5px;color:#205442;text-decoration:none}nav a[aria-current=page]{background:#205442;color:white}.metrics{display:flex;flex-wrap:wrap;gap:28px;margin:20px 0}.metrics strong{display:block;font-size:25px}#trend{max-height:330px}
+</style><header><b>Driver training</b><span id="mode"></span><button id="signout">Sign out of admin</button></header><main><nav aria-label="Workspace"><a href="#vae" id="vaeLink">VAE Generator</a><a href="#tracking" id="trackingLink">Tracking Engine</a><a href="#redistribution" id="redisLink">Sampler &amp; Hard Constraint Checker</a><a href="#calendar" id="homeLink">Training calendar</a></nav><h1 id="pageTitle">VAE Generator</h1><label>Review date <input id="date" type="date"></label><span id="snapshot"></span>
+<div id="vaePanel" hidden><section><h2>VAE generation lab</h2><p>Sample driver profiles and session dates for 2026–2027. Seed 42 reproduces the bundled scenario. Other seeds preview alternative schedules.</p>
+<form id="vaeForm"><label>Generation seed <input id="vaeSeed" type="number" min="0" max="4294967295" value="42" required></label> <button>Generate preview</button> <button type="button" id="randomSeed">Try another seed</button></form>
+<p id="vaeSummary" role="status"></p><div class="grid"><div><h3>Generated drivers</h3><small>Sample latent vectors → decode shift and nationality → fill 20 places per shift.</small><div class="scroll" id="vaeDrivers"></div></div>
+<div><h3>Generated calendar</h3><small>Decode week and weekday → assign a date → apply year boundaries. Each date has four trainer sessions, 15:00–17:00.</small><div class="scroll" id="vaeCalendar"></div></div></div>
+<h3>VAE inputs and outputs</h3><p>The encoder learns from a seven-value one-hot row. To generate a new row, the decoder takes two sampled numbers (z) and outputs a probability for each category.</p><label>Model <select id="ioModel"><option value="driver">Driver roster</option><option value="calendar">Calendar</option></select></label><label>Generated row <select id="ioRow"></select></label><div id="ioDetails"></div>
+<details><summary>Model evaluation</summary><p id="vaeEval"></p></details></section>
+</div><div id="homePanel"><div class="grid"><section><h2>Annual progress</h2><div id="actual" class="stat"></div><p id="risk"></p><svg id="chart" viewBox="0 0 480 160" role="img" aria-label="Cumulative actual and annual target hours"></svg><small>January → December · Green = actual · Dashed = target pace</small></section>
+</div><section><h2>Driver progress</h2><div class="scroll" id="drivers"></div></section>
+<section><h2>Session calendar</h2><div class="scroll" id="calendar"></div></section>
+<section><h2>Decision history</h2><div class="scroll" id="audit"></div></section></div><div id="redisPanel" hidden><section><h2>Redistribution planner</h2><p id="plannerRisk"></p><p>Sample alternative schedules for drivers at risk. Each candidate is checked for capacity, driver availability, trainer availability and shift rest buffers. Approval updates the roster and queues the affected calendar events.</p><label>Samples <input id="n" type="number" value="6" min="1" max="24" style="width:68px"></label><button id="generate">Generate options</button><p id="queue"></p><button id="sync">Sync approved changes to Google</button></section>
+<section><h2>Trainer alerts &amp; ranked options</h2><div id="plans"></div></section>
+<section><h2>Latest sampling run</h2><div id="validation"></div></section></div><div id="trackingPanel" hidden><section><h2>Completion and year-end forecast</h2>
+<label>Driver <select id="driverFilter"></select></label><label>Course <select id="courseFilter"></select></label>
+<div class="metrics" id="trackingMetrics"></div>
+<svg id="trend" viewBox="0 0 720 230" role="img" aria-label="Cumulative training hours over the selected year"></svg>
+<p><small>Green · completed hours &emsp; Grey dashed · target pace &emsp; Blue dashed · forecast</small></p>
+<p id="modelNote"></p></section><section><h2>Shortfall by driver and course</h2><div class="scroll" id="shortfalls"></div></section></div><div id="status" role="status"></div></main>
+<script>
+const el=id=>document.getElementById(id),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const table=(heads,rs)=>'<table><thead><tr>'+heads.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rs.map(r=>'<tr>'+r.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+async function api(path,data){const res=await fetch(path,data?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)}:{});const v=await res.json();if(!res.ok)throw Error(v.error);return v}
+function message(s){el('status').textContent=s;el('status').style.display='block'}
+el('signout').onclick=()=>run(async()=>{await fetch('/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});location.href='/'});
+let trackingState;
+function switchTab(){
+ const tracking=location.hash==='#tracking';
+ const redis=location.hash==="#redistribution";
+ el("redisPanel").hidden=!redis;
+ const vae=!tracking && !redis && location.hash!=='#calendar';
+ el('trackingPanel').hidden=!tracking;el('vaePanel').hidden=!vae;el('homePanel').hidden=tracking||vae||redis;
+ el('date').parentElement.hidden=vae;el('date').parentElement.style.display=vae?'none':'';el('snapshot').hidden=vae;
+ el('pageTitle').textContent=tracking?'Tracking Engine':vae?'VAE Generator':redis?'Sampler & Hard Constraint Checker':'Training calendar';
+ for(const [id,active] of [['trackingLink',tracking],['homeLink',!tracking&&!vae&&!redis],['redisLink',redis],['vaeLink',vae]]){if(active)el(id).setAttribute('aria-current','page');else el(id).removeAttribute('aria-current')}
+}
+window.addEventListener('hashchange',switchTab);switchTab();
+function trackingFilters(s){
+ trackingState=s;
+ for(const [id,key,label,all] of [['driverFilter','driver_id','name','All drivers'],['courseFilter','course_id','title','All courses']]){
+  const select=el(id),previous=select.value,choices=new Map(s.targets.map(r=>[String(r[key]),r[label]]));
+  select.innerHTML='<option value="">'+all+'</option>'+Array.from(choices,([v,l])=>'<option value="'+esc(v)+'">'+esc(l)+'</option>').join('');
+  select.value=choices.has(previous)?previous:'';select.onchange=renderTracking;
+ }
+ renderTracking();
+}
+function renderTracking(){
+ const s=trackingState;
+ const rows=s.targets.filter(r=>(!el('driverFilter').value||r.driver_id==el('driverFilter').value)&&(!el('courseFilter').value||r.course_id==el('courseFilter').value));
+ if(!rows.length||!rows[0].curve){el('modelNote').textContent='Restart the updated Python server to load tracking curves.';return}
+ const total=k=>rows.reduce((n,r)=>n+r[k],0),hours=n=>Number(n.toFixed(1)).toLocaleString();
+ el('trackingMetrics').innerHTML=[['Annual target',total('hours')],['Completed',total('actual')],['Year-end forecast',total('forecast')],['Uncovered target hours',total('gap')]].map(([l,v])=>'<div>'+l+'<strong>'+hours(v)+' h</strong></div>').join('');
+ const points=s.curve.map((p,i)=>Object.fromEntries(['target','actual','forecast'].map(k=>[k,rows[0].curve[i][k]===null?null:rows.reduce((n,r)=>n+r.curve[i][k],0)])));
+ const peak=Math.max(1,...points.flatMap(p=>Object.values(p))),base=Date.parse(s.curve[0].day),span=Date.parse(s.curve.at(-1).day)-base;
+ const x=i=>54+640*(Date.parse(s.curve[i].day)-base)/span,y=v=>190-165*v/peak;
+ let svg='';
+ for(const f of [0,.5,1])svg+='<path stroke="#dbe2dd" d="M54 '+y(f*peak)+'h640"/><text x="48" y="'+(y(f*peak)+4)+'" text-anchor="end" font-size="12">'+hours(f*peak)+'</text>';
+ for(const [month,label] of [['01','Jan'],['04','Apr'],['07','Jul'],['10','Oct']]){
+ const i=s.curve.findIndex(p=>p.day.slice(5)===month+'-01');svg+='<text x="'+x(i)+'" y="214" font-size="12">'+label+'</text>'}
+ svg+='<text x="690" y="214" text-anchor="end" font-size="12">Year end</text>';
+ for(const [k,color,dash] of [['target','#718078','5 4'],['actual','#14744d',''],['forecast','#365bb3','8 4']]){
+ const pts=points.map((p,i)=>p[k]===null?'':x(i)+','+y(p[k])).filter(Boolean);
+ svg+='<polyline fill="none" stroke="'+color+'" stroke-width="3" stroke-dasharray="'+dash+'" points="'+pts.join(' ')+'"/>'}
+ el('trend').innerHTML=svg;
+ el('modelNote').textContent='At the start of '+s.date+', forecast hours equal completed hours plus remaining booked hours weighted by attendance over the preceding 90 days within the year. The rate starts at 2/3 when there are no observations. Attendance data is a snapshot from '+s.snapshot+'.';
+ el('shortfalls').innerHTML=table(['Driver','Course','Target h','Completed h','Forecast h','Gap h','Outlook'],rows.sort((a,b)=>b.gap-a.gap).map(r=>[r.name,r.title,r.hours,r.actual,hours(r.forecast),hours(r.gap),r.gap>0?'At risk':'On track']));
+}
+async function load(){let d=el('date').value;const s=await api('/api/state'+(d?'?date='+d:''));trackingFilters(s);el('date').value=s.date;el('snapshot').textContent='Attendance snapshot '+s.snapshot;el('mode').textContent=s.mode;const t=s.targets, sum=k=>t.reduce((a,b)=>a+b[k],0);el('actual').textContent=sum('actual')+' / '+sum('hours')+' hours';el('risk').textContent=new Set(t.filter(x=>x.gap>0).map(x=>x.driver_id)).size+' drivers below forecast target · '+sum('gap').toFixed(1)+' projected missing hours';
+const pt=(i,v)=> (8+464*(Date.parse(s.curve[i].day)-Date.parse(s.curve[0].day))/(Date.parse(s.curve.at(-1).day)-Date.parse(s.curve[0].day)))+','+(149-137*v/Math.max(sum('hours'),sum('actual'),1));el('chart').innerHTML=['target','actual'].map(k=>'<polyline fill="none" stroke="'+(k==='actual'?'#14744d':'#849284')+'" stroke-width="3" '+(k==='target'?'stroke-dasharray="5 5"':'')+' points="'+s.curve.map((p,i)=>p[k]==null?'':pt(i,p[k])).join(' ')+'"/>').join('');
+el('drivers').innerHTML=table(['Driver','Course','Target h','Actual h','Booked h','Forecast h','Gap h'],t.sort((a,b)=>b.gap-a.gap).map(r=>[r.name,r.title,r.hours,r.actual,r.booked,r.forecast,r.gap]));
+el('calendar').innerHTML=table(['Slot','Session','Trainer','Start','End','Free seats'],s.sessions.map(r=>[r.id,r.title,r.trainer,r.start,r.end,r.seats_left]));
+el('plannerRisk').textContent=el('risk').textContent+' · '+s.mode;
+const last=s.audit.find(r=>['ranked','no_options'].includes(r.kind)&&JSON.parse(r.detail).cutoff===s.date);
+if(last){const detail=JSON.parse(last.detail);el('validation').innerHTML=detail.results?.length?table(['Candidate','Result','Score or reason'],detail.results.map((r,i)=>[i+1,r.status,r.reason??r.score])):last.kind==='no_options'?'No eligible changes for this review date.':'See ranked options and decision history.'}else el('validation').textContent='Generate options to see validation results.';
+el('queue').textContent=s.pending+' calendar events awaiting sync';el('sync').disabled=!s.pending;el('plans').innerHTML=s.plans.map((p,i)=>'<article><b>Option '+(i+1)+' · Score '+esc(p.score)+'</b><p>'+esc(p.alert)+'</p><ul>'+JSON.parse(p.actions).map(a=>{let d=t.find(r=>r.driver_id===a.driver),slot=s.sessions.find(r=>r.id===a.slot);return '<li>'+esc(d.name)+' — '+esc(slot?((a.from?'move from #'+a.from+' to ':'book ')+'#'+slot.id+', '+slot.title+', '+slot.start):('reserve '+t.find(r=>r.course_id===a.course).title+', trainer #'+a.trainer+', '+a.start))+'</li>'}).join('')+'</ul><button data-accept="'+esc(p.id)+'">Accept option</button></article>').join('')||'Generate options to review proposed changes.';
+el('audit').innerHTML=s.audit.map(r=>'<details><summary>'+esc(r.ts+' UTC · '+r.kind)+'</summary><pre>'+esc(JSON.stringify(JSON.parse(r.detail),null,2))+'</pre></details>').join('')||'No decisions recorded yet.'}
+async function run(fn){try{await fn()}catch(e){message(e.message)}}
+let previewData;
+function inspectVae(reset){
+ if(!previewData)return;
+ const name=el('ioModel').value, info=previewData.io[name],driver=name==='driver';
+ if(reset)el('ioRow').innerHTML=info.samples.map((_,i)=>'<option value="'+i+'">'+(driver?'Driver '+(i+1):previewData.blocks[i].date)+'</option>').join('');
+ const i=Number(el('ioRow').value),sample=info.samples[i],fields=driver?['Shift','Nationality']:['Week within period','Weekday'];
+ const item=driver?previewData.drivers[i]:previewData.blocks[i];
+ const outcome=driver?[item.shift,item.nationality]:['Week '+item.week,item.weekday];
+ const labels=info.labels.flat(), training=labels.filter((_,k)=>info.training[k]);
+ el('ioDetails').innerHTML='<p><b>Example encoder input from training</b> · '+esc(training.join(' / '))+'<br><code>['+info.training.join(', ')+']</code><br><small>Vector order: '+esc(labels.join(', '))+'</small></p><p><b>Actual decoder input for this generated row</b> · z = <code>['+sample.z.map(n=>n.toFixed(4)).join(', ')+']</code></p>'+table(['Decoder output', 'Category probabilities','Sampled value'],fields.map((f,j)=>[f,info.labels[j].map((l,k)=>l+' '+(100*sample.probabilities[j][k]).toFixed(1)+'%').join(' · '),outcome[j]]))+(driver?'':'<p>Sampled date '+esc(item.sampled_date)+' → scheduled date '+esc(item.date)+'</p>');
+}
+el('ioModel').onchange=()=>inspectVae(true);el('ioRow').onchange=()=>inspectVae(false);
+let previewVersion=0;
+async function preview(){
+ const version=++previewVersion;
+ el('vaeSummary').textContent='Sampling both trained VAEs…';
+ try{
+ const data=await api('/api/vae?seed='+encodeURIComponent(el('vaeSeed').value));
+ if(version!==previewVersion)return;
+ previewData=data;inspectVae(true);
+ el('vaeSummary').textContent='Seed '+data.seed+' · '+data.drivers.length+' drivers · '+data.blocks.length+' course dates · '+(4*data.blocks.length)+' sessions';
+ el('vaeDrivers').innerHTML=table(['Driver','Shift','Nationality'],data.drivers.map(d=>[d.id,d.shift,d.nationality]));
+ el('vaeCalendar').innerHTML=table(['Course','Sampled date','Scheduled date'],data.blocks.map(b=>[b.course===1?'Defensive driving':'Hazard response',b.sampled_date,b.date+(b.boundary?' · year boundary':'')]));
+ el('vaeEval').textContent=Object.entries(data.evaluation).map(([name,r])=>name+' VAE: '+r.training_rosters+' training scenarios, '+r.test_rosters+' held-out scenarios, raw joint distribution distance '+r.total_variation.toFixed(3)+'.').join(' ');
+ }catch(e){if(version===previewVersion)el('vaeSummary').textContent=e.message}
+}
+el('vaeForm').onsubmit=e=>{e.preventDefault();preview()};
+el('randomSeed').onclick=()=>{el('vaeSeed').value=crypto.getRandomValues(new Uint32Array(1))[0];preview()};
+preview();
+el('generate').onclick=()=>run(async()=>{el('generate').disabled=true;message('Sampling and validating schedules…');try{const p=await api('/api/plan',{date:el('date').value,n:Number(el('n').value)});await load();message(p.length+' valid options from this run.')}finally{el('generate').disabled=false}});
+el('plans').onclick=e=>{if(e.target.dataset.accept)run(async()=>{await api('/api/accept',{id:e.target.dataset.accept});await load();message('Accepted. Calendar changes queued.')})};
+el('sync').onclick=()=>run(async()=>{const r=await api('/api/sync',{});await load();message(r.synced+' events synced.')});el('date').onchange=()=>run(load);run(load)
+</script></html>

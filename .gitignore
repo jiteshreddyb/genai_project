@@ -1,0 +1,16 @@
+/.vercel/
+.env*
+!.env.example
+*.sqlite*
+*.db
+*.db-*
+*.zip
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+*token*.json
+__pycache__/
+.pytest_cache/
+.venv/
+.DS_Store

@@ -1,0 +1,5 @@
+*.sqlite
+*.zip
+__pycache__/
+test_*.py
+rebuild.sql

@@ -1,0 +1,51 @@
+{
+  "training_rosters": 80,
+  "validation_rosters": 10,
+  "test_rosters": 10,
+  "best_epoch": 50,
+  "validation_loss": 2.2703187993010543,
+  "shift_order": [
+    "day",
+    "night"
+  ],
+  "nationality_order": [
+    "Emirati",
+    "Filipino",
+    "Indian",
+    "Jordanian",
+    "Pakistani"
+  ],
+  "held_out_counts": [
+    [
+      42,
+      41,
+      39,
+      37,
+      41
+    ],
+    [
+      38,
+      39,
+      41,
+      43,
+      39
+    ]
+  ],
+  "raw_generated_counts": [
+    [
+      34,
+      45,
+      43,
+      57,
+      37
+    ],
+    [
+      38,
+      41,
+      39,
+      37,
+      29
+    ]
+  ],
+  "total_variation": 0.07499999999999998
+}

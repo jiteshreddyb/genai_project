@@ -1,0 +1,173 @@
+"""Tracking, reference resolution, transaction-safe plan validation and audit."""
+from collections import defaultdict
+from datetime import date, timedelta
+import json
+import sqlite3
+import uuid
+
+def rows(db,sql,args=()):
+    return [dict(r) for r in db.execute(sql,args)]
+
+def connect(path):
+    db=sqlite3.connect(path,timeout=30)
+    db.row_factory=sqlite3.Row
+    db.execute('PRAGMA foreign_keys=ON')
+    return db
+
+def init(db):
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS decision(id INTEGER PRIMARY KEY,ts TEXT DEFAULT CURRENT_TIMESTAMP,kind TEXT,detail TEXT);
+    CREATE TABLE IF NOT EXISTS plan(id TEXT PRIMARY KEY,cutoff TEXT,actions TEXT,score REAL,alert TEXT,state TEXT DEFAULT 'offered');
+    CREATE TABLE IF NOT EXISTS burden(driver_id INTEGER REFERENCES driver,year INTEGER,plan_id TEXT REFERENCES plan);
+    CREATE TABLE IF NOT EXISTS calendar_queue(session_id INTEGER PRIMARY KEY REFERENCES session,revision INTEGER DEFAULT 1,synced INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS setting(key TEXT PRIMARY KEY,value TEXT);
+    """)
+    if not db.execute("select 1 from setting where key='namespace'").fetchone():
+        with db:
+            db.execute("insert into setting values('namespace',?)",(uuid.uuid4().hex,))
+            # Explicit synthetic reserve availability, every Wednesday during the planning horizon.
+            years=[r[0] for r in db.execute('select distinct year from target')]
+            for y in years:
+                day=date(y,1,1)
+                day+=timedelta((2-day.weekday())%7)
+                while day.year==y:
+                    db.execute("insert or ignore into trainer_window select id,?,? from trainer",(f'{day} 15:00:00',f'{day} 17:00:00'))
+                    day+=timedelta(7)
+
+def audit(db,kind,data):
+    db.execute('insert into decision(kind,detail) values(?,?)',(kind,json.dumps(data)))
+
+def tracking(db,cutoff):
+    year=date.fromisoformat(cutoff).year
+    start=date(year,1,1)
+    end=date(year+1,1,1)
+    targets=rows(db,'select t.*,d.name,d.shift_group,d.nationality,c.title from target t join driver d on d.id=t.driver_id join course c on c.id=t.course_id where year=? order by d.id,c.id',(year,))
+    if not targets: raise ValueError('No targets for this year')
+    history=defaultdict(list)
+    for r in rows(db,"""select a.*,s.course_id,date(s.start) day,(unixepoch(s.end)-unixepoch(s.start))/3600.0 hours from attendance a join session s on s.id=a.session_id where s.start>=? and s.start<? order by s.start""",(start.isoformat(),end.isoformat())):
+        history[r['driver_id'],r['course_id']].append(r)
+    dates=[date(year,m,1) for m in range(1,13)]+[end]
+    dates=sorted(set(dates+[date.fromisoformat(cutoff)]))
+    curves=[dict(day=d.isoformat(),target=0,actual=0 if d.isoformat()<=cutoff else None) for d in dates]
+    recent=(date.fromisoformat(cutoff)-timedelta(90)).isoformat()
+    snapshot_row=db.execute("select value from setting where key='snapshot'").fetchone()
+    snapshot=snapshot_row[0] if snapshot_row else '2026-11-26'
+    for t in targets:
+        hist=history[t['driver_id'],t['course_id']]
+        past=[r for r in hist if r['day']<cutoff and r['status']=='present']
+        observed=[r for r in hist if recent<=r['day']<cutoff and r['status'] in ('present','absent','cancelled')]
+        rate=(2+sum(r['status']=='present' for r in observed))/(3+len(observed))
+        # At historical cutoffs later outcomes are hidden; the recorded roster approximates advance bookings.
+        remaining=[r for r in hist if r['day']>=cutoff and (cutoff<snapshot or r['status']=='booked')]
+        booked=sum(r['hours'] for r in remaining)
+        actual=sum(r['hours'] for r in past)
+        predicted=actual+rate*booked
+        t.update(actual=actual,booked=booked,rate=rate,forecast=round(predicted,2),gap=round(max(0,t['hours']-predicted),2))
+        t['curve']=[]
+        for pt,d in zip(curves,dates):
+            day=d.isoformat()
+            pace=t['hours']*(d-start).days/(end-start).days
+            earned=sum(r['hours'] for r in past if r['day']<day) if day<=cutoff else None
+            forecast=actual+rate*sum(r['hours'] for r in remaining if r['day']<day) if day>=cutoff else None
+            t['curve'].append(dict(target=pace,actual=earned,forecast=forecast))
+            pt['target']+=pace
+            if earned is not None:pt['actual']+=earned
+    return targets,curves
+
+class Invalid(ValueError): pass
+
+def require(condition,message):
+    if not condition: raise Invalid(message)
+
+def catalog(db,cutoff,targets):
+    year=int(cutoff[:4])
+    slots=rows(db,"select * from open_seats where start>=? and start<? and seats_left>0 order by seats_left desc,start",(cutoff,f'{year+1}-01-01'))
+    windows=rows(db,"""select w.*,q.course_id from trainer_window w join qualification q using(trainer_id)
+      where w.start>=? and w.start<? and not exists(select 1 from session s where s.trainer_id=w.trainer_id and s.start<w.end and s.end>w.start) order by w.start""",(cutoff,f'{year+1}-01-01'))
+    options=[]
+    for t in sorted(targets,key=lambda t:-t['gap']):
+        if t['gap']<=0: continue
+        d,k=t['driver_id'],t['course_id']
+        for s in slots:
+            if s['course_id']!=k: continue
+            active=db.execute("select session_id from attendance a join session x on x.id=a.session_id where driver_id=? and x.start<? and x.end>? and status in ('booked','present')",(d,s['end'],s['start'])).fetchone()
+            if active and active[0]==s['id']:continue
+            a=dict(driver=d,slot=s['id'])
+            if active:
+                # Moves must improve occupancy balance.
+                src=db.execute('select capacity-seats_left from open_seats where id=?',(active[0],)).fetchone()[0]
+                if src<=s['capacity']-s['seats_left']+1:continue
+                a['from']=active[0]
+            options.append(a)
+            if not active:
+                source=db.execute("""select x.id from open_seats x join attendance a on a.session_id=x.id
+                    where a.driver_id=? and a.status='booked' and x.course_id=? and x.start>?
+                    and x.start<? and x.capacity-x.seats_left>? order by x.start limit 1""",
+                    (d,k,s['start'],f'{year+1}-01-01',s['capacity']-s['seats_left']+1)).fetchone()
+                if source: options.append(dict(a,**{'from':source[0]}))
+        for w in windows[:32]:
+            if w['course_id']==k:
+                options.append(dict(driver=d,trainer=w['trainer_id'],course=k,start=w['start'],end=w['end']))
+    return options
+
+def apply_action(db,a,cutoff):
+    keys=set(a)
+    add=keys=={'driver','trainer','course','start','end'}
+    require(add or keys in ({'driver','slot'},{'driver','slot','from'}),'Unknown action fields')
+    for key in keys-{'start','end'}:require(type(a[key]) is int,'Expected integer reference')
+    d=a['driver']
+    require(db.execute('select 1 from driver where id=?',(d,)).fetchone(),'Unknown driver')
+    if add:
+        t,k,s,e=(a[n] for n in ('trainer','course','start','end'))
+        require(db.execute('select 1 from trainer_window join qualification using(trainer_id) where trainer_id=? and course_id=? and start=? and end=?',(t,k,s,e)).fetchone(),'Unknown qualified trainer window')
+        same=db.execute('select id from session where trainer_id=? and course_id=? and start=? and end=?',(t,k,s,e)).fetchone()
+        if same: sid=same[0]
+        else:
+            require(not db.execute('select 1 from session where trainer_id=? and start<? and end>?',(t,e,s)).fetchone(),'Trainer overlap')
+            sid=db.execute('insert into session(trainer_id,course_id,start,end,capacity) values(?,?,?,?,12)',(t,k,s,e)).lastrowid
+    else: sid=a['slot']
+    row=db.execute('select * from open_seats where id=?',(sid,)).fetchone()
+    require(row,'Unknown slot')
+    s,e,k=row['start'],row['end'],row['course_id']
+    require(cutoff<=s and s[:4]==cutoff[:4],'Outside planning horizon')
+    require(row['seats_left']>0,'Capacity exceeded')
+    require(db.execute('select 1 from trainer_window w join qualification q using(trainer_id) where w.trainer_id=? and q.course_id=? and w.start<=? and w.end>=?',(row['trainer_id'],k,s,e)).fetchone(),'Trainer unavailable')
+    if 'from' in a:
+        source=db.execute("select x.* from attendance a join open_seats x on x.id=a.session_id where driver_id=? and session_id=? and status='booked'",(d,a['from'])).fetchone()
+        require(source and source['course_id']==k and source['start']>=cutoff and source['start'][:4]==s[:4] and source['id']!=sid,'Invalid move source')
+        require(source['capacity']-source['seats_left']>row['capacity']-row['seats_left']+1,'Move does not improve load balance')
+        db.execute("update attendance set status='cancelled' where driver_id=? and session_id=?",(d,a['from']))
+    require(not db.execute('select 1 from shift where driver_id=? and datetime(start,"-2 hours")<? and datetime(end,"+2 hours")>?',(d,e,s)).fetchone(),'Shift or rest conflict')
+    require(not db.execute("select 1 from attendance a join session x on x.id=a.session_id where driver_id=? and status in ('present','booked') and x.start<? and x.end>?",(d,e,s)).fetchone(),'Driver overlap')
+    db.execute("insert into attendance values(?,?,'booked') on conflict(driver_id,session_id) do update set status='booked'",(d,sid))
+    return sid
+
+def evaluate(db,actions,cutoff,targets,commit_id=None):
+    require(isinstance(actions,list) and 1<=len(actions)<=8,'Plan must contain 1–8 actions')
+    lookup={(r['driver_id'],r['course_id']):r for r in targets}
+    seen=set(); touched=set(); gain=0; moves=0
+    before=db.execute('select count(*) from session').fetchone()[0]
+    for a in actions:
+        require(isinstance(a,dict),'Malformed action')
+        sid=apply_action(db,a,cutoff)
+        k,h=db.execute('select course_id,(unixepoch(end)-unixepoch(start))/3600.0 from session where id=?',(sid,)).fetchone()
+        t=lookup.get((a['driver'],k))
+        require(t and t['gap']>0,'No forecast shortfall')
+        require(a['driver'] not in seen,'Repeated driver in proposal')
+        seen.add(a['driver']); touched.add(sid)
+        if 'from' in a: moves+=1; touched.add(a['from'])
+        else: gain+=min(t['gap'],h*t['rate'])
+    drivers=rows(db,'select d.*,count(b.plan_id) n from driver d left join burden b on d.id=b.driver_id and b.year=? group by d.id',(int(cutoff[:4]),))
+    disparity=0
+    for field in ('shift_group','nationality'):
+        groups=defaultdict(list)
+        for r in drivers:groups[r[field]].append(r['n']+int(r['id'] in seen))
+        rates=[sum(v)/len(v) for v in groups.values()]
+        disparity=max(disparity,max(rates)-min(rates))
+    require(disparity<=.25+1e-9,'Group burden disparity above 0.25 changes per driver')
+    added=db.execute('select count(*) from session').fetchone()[0]-before
+    score=round(gain+.3*moves-.15*added-disparity,3)
+    if commit_id:
+        db.executemany('insert into burden values(?,?,?)',[(d,int(cutoff[:4]),commit_id) for d in seen])
+        db.executemany('insert into calendar_queue(session_id) values(?) on conflict(session_id) do update set revision=revision+1',[(s,) for s in touched])
+    return dict(score=score,expected_hours=round(gain,2),moves=moves,new_sessions=added,burden_gap=round(disparity,3))
