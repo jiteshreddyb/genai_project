@@ -155,6 +155,8 @@
           session.seats_left == null ? (session.capacity ? 'Capacity ' + session.capacity : '') :
             session.seats_left + ' of ' + session.capacity + ' seats open',
           session.status,
+          session.disruption?.replaceAll('_', ' '),
+          session.disruption_known_at ? 'Reported ' + session.disruption_known_at : '',
           'roster' in session ? session.roster || 'No drivers assigned' : '',
         ].filter(Boolean);
         return `<li><time datetime="${escape(session.start.replace(' ', 'T'))}">${escape(time)}</time>

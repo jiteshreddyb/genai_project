@@ -42,7 +42,7 @@ def dispatch(path):
         return {'error':'Calendar sync and forecast drafts run in the local app.'},403
     if path in ('/api/plan','/api/accept'):
         return {'error':'Run the local app with Moirai to generate and approve plans.'},503
-    if path not in ('/api/me','/api/workspace','/api/state','/api/calendar','/api/vae','/api/plan','/api/accept','/api/sync'):return 'Unknown route',404
+    if path not in ('/api/me','/api/workspace','/api/state','/api/calendar','/api/vae','/api/scenario','/api/plan','/api/accept','/api/sync'):return 'Unknown route',404
     if request.method=='POST' and (request.mimetype!='application/json' or request.content_length is None or request.content_length>4096 or (request.headers.get('Origin') and urlsplit(request.headers['Origin']).netloc!=request.host)):return {'error':'Invalid preview request'},403
     if path=='/api/sync':return {'error':'External calendar writes are disabled in this synthetic preview.'},403
     # Only server-issued directories are opened; the session cookie is an opaque capability.

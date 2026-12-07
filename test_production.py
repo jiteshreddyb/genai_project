@@ -88,6 +88,56 @@ class ProductionPortals(unittest.TestCase):
                 self.assertEqual(logout[0], 303)
                 self.assertEqual(self.call(host, '/api/me', cookie=token)[0], 401)
 
+    def test_seed_activation_updates_each_workspace_and_can_restore_original(self):
+        admin = self.login('admin', 'admin')[1]['Set-Cookie'].split(';', 1)[0]
+        trainer = self.login('portal', 'trainer')[1]['Set-Cookie'].split(';', 1)[0]
+        trainee = self.login('portal', 'trainee')[1]['Set-Cookie'].split(';', 1)[0]
+
+        def activate(payload):
+            return self.call('admin', '/api/scenario', method='POST', origin='https://admin.f437.xyz',
+                             cookie=admin, body=payload)
+
+        def data(host, route, token):
+            status, _, payload = self.call(host, route, cookie=token)
+            self.assertEqual(status, 200)
+            return json.loads(payload)
+
+        original = data('admin', '/api/calendar', admin)
+        seed = dict(seed=51, profile='stress')
+        denied = self.call('portal', '/api/scenario', method='POST', origin='https://portal.f437.xyz',
+                           cookie=trainer, body=seed)
+        self.assertEqual(denied[0], 403)
+        try:
+            status, _, payload = activate(seed)
+            self.assertEqual(status, 200, payload)
+            scenario = json.loads(payload)['scenario']
+            self.assertGreater(scenario['affected_bookings'], 0)
+            self.assertGreater(scenario['cancelled_classes'], 0)
+            self.assertEqual(activate(dict(seed=True, profile='routine'))[0], 400)
+            with patch('scenarios.generate', side_effect=OSError('test disk failure')):
+                self.assertEqual(activate(dict(seed=52, profile='stress'))[0], 503)
+            calendar = data('admin', '/api/calendar', admin)
+            self.assertEqual(calendar['scenario'], scenario)
+            self.assertNotEqual(calendar['sessions'], original['sessions'])
+            classes = {row['id']: row for row in calendar['sessions']}
+            self.assertEqual(sum(r.get('status') == 'cancelled' for r in classes.values()),
+                             scenario['cancelled_classes'])
+            for token in (trainer, trainee):
+                workspace = data('portal', '/api/workspace', token)
+                self.assertEqual(workspace['scenario'], scenario)
+                self.assertTrue(workspace['sessions'])
+                self.assertTrue(any(row['start'] >= SNAPSHOT.isoformat() for row in workspace['sessions']))
+                for row in workspace['sessions']:
+                    self.assertEqual(row['start'], classes[row['id']]['start'])
+                    if classes[row['id']].get('status') == 'cancelled':
+                        self.assertEqual(row['status'], 'cancelled')
+            self.assertNotEqual(json.loads(activate(dict(seed=52, profile='none'))[2])['scenario'], scenario)
+            self.assertEqual(json.loads(activate(seed)[2])['scenario'], scenario)
+            self.assertEqual(data('admin', '/api/calendar', admin), calendar)
+        finally:
+            self.assertEqual(activate({'default': True})[0], 200)
+        self.assertEqual(data('admin', '/api/calendar', admin), original)
+
     def test_legacy_links_redirect_without_forwarding_sign_in(self):
         for old_host in ('trainer', 'trainee'):
             with self.subTest(old_host=old_host):

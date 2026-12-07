@@ -101,7 +101,7 @@ async function load(){
  const trainer=me.role==='trainer';
  el('heading').textContent=trainer?'Trainer workspace':'Trainee workspace';
  const res=await fetch('/api/workspace');if(!res.ok)throw Error('Could not load workspace');
- const d=await res.json();el('note').textContent=d.name+' · Attendance snapshot '+d.snapshot;
+ const d=await res.json();el('note').textContent=d.name+' · Attendance snapshot '+d.snapshot+(d.scenario?' · Seed '+d.scenario.seed:'');
  if(trainer) {
   if(d.alerts.length)show('Approved redistribution alerts',['Review date','Trainer alert'],d.alerts.map(r=>[r.cutoff,r.alert]));
  } else {

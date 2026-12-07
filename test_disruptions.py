@@ -30,6 +30,15 @@ class DisruptionScenarios(unittest.TestCase):
             episodes = 'SELECT * FROM disruption ORDER BY id'
             self.assertEqual(stressed.execute(episodes).fetchall(), replay.execute(episodes).fetchall())
             self.assertNotEqual(stressed.execute(episodes).fetchall(), different.execute(episodes).fetchall())
+            self.assertFalse(stressed.execute("""SELECT 1 FROM disruption
+                WHERE known_day>start_day OR start_day>=end_day OR end_day>? OR end_day>expected_end_day
+                   OR return_known_day>=end_day""",
+                (SNAPSHOT.isoformat(),)).fetchall())
+            self.assertEqual({row[0] for row in stressed.execute('SELECT DISTINCT cause FROM disruption')},
+                             {'site_closure', 'leave', 'illness'})
+            self.assertGreater(stressed.execute("SELECT count(*) FROM disruption WHERE extension>0").fetchone()[0], 0)
+            self.assertGreater(stressed.execute("""SELECT count(*) FROM disruption
+                WHERE return_known_day IS NOT NULL AND end_day<expected_end_day""").fetchone()[0], 0)
             baseline_events = {(row['driver_id'],row['session_id']):row['status'] for row in stream(baseline)}
             events = list(stream(stressed))
             self.assertEqual(events,list(stream(replay)))

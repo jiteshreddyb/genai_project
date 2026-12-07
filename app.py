@@ -4,13 +4,16 @@ import argparse
 from datetime import date
 import json
 import os
+import sqlite3
 import logins
+import logging
 import time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
-from engine import calendar_series,calendar_sessions,calendar_years,connect,init,tracking,rows,audit,trainer_alerts
+from engine import calendar_series,calendar_sessions,calendar_years,connect,init,tracking,rows,audit,trainer_alerts,annotate_disrupted_classes
 from planner import propose,accept
+import scenarios
 from integrations import publish, publish_trainee, trainee_calendar
 from moirai_forecast import ForecastUnavailable, compare, project
 
@@ -68,6 +71,11 @@ class Handler(BaseHTTPRequestHandler):
         allowed_roles = getattr(self.server, 'allowed_roles', None)
         return user if user and (allowed_roles is None or user['role'] in allowed_roles) else None
 
+    def data_context(self):
+        path, scenario = scenarios.selected(self.server.db_path)
+        snapshot = scenario['snapshot'] if scenario else self.server.snapshot
+        return path, scenario, snapshot
+
     def do_GET(self):
         url=urlsplit(self.path)
         if url.path in STATIC_ASSETS:
@@ -83,7 +91,8 @@ class Handler(BaseHTTPRequestHandler):
         if not user:return self.send(401,{'error':'Sign in required'})
         if url.path=='/api/me':return self.send(200,{'role':user['role']})
         if url.path=='/api/workspace' and user['role'] in ('trainer','trainee'):
-            with closing(connect(self.server.db_path)) as db:
+            path, scenario, snapshot = self.data_context()
+            with closing(connect(path)) as db:
                 trainer=user['role']=='trainer'
                 entity=user['entity']
                 table='trainer' if trainer else 'driver'
@@ -92,9 +101,18 @@ class Handler(BaseHTTPRequestHandler):
                     sessions=rows(db,"""select s.id,s.start,s.end,s.capacity,c.title,coalesce(group_concat(d.name,', '),'') roster from session s join course c on c.id=s.course_id
                        left join attendance a on a.session_id=s.id and a.status!='cancelled' left join driver d on d.id=a.driver_id
                        where s.trainer_id=? group by s.id order by s.start""",(entity,))
+                    annotate_disrupted_classes(db, sessions)
                     progress=[]
                 else:
                     sessions=rows(db,"select s.id,s.start,s.end,c.title,a.status from attendance a join session s on s.id=a.session_id join course c on c.id=s.course_id where driver_id=? order by s.start",(entity,))
+                    if scenario and scenario['profile'] != 'none':
+                        impacts = {r['session_id']: r for r in db.execute("""SELECT i.session_id,d.cause,d.known_day
+                            FROM disruption_impact i JOIN disruption d ON d.id=i.disruption_id
+                            WHERE i.driver_id=?""", (entity,))}
+                        for session in sessions:
+                            event = impacts.get(session['id'])
+                            if event:
+                                session.update(disruption=event['cause'], disruption_known_at=event['known_day'])
                     progress=rows(db,'select p.*,c.title from progress p join course c on c.id=p.course_id where p.driver_id=? order by year,c.title',(entity,))
                 google_sandbox = None
                 if not trainer and not getattr(self.server, 'preview', False):
@@ -107,7 +125,7 @@ class Handler(BaseHTTPRequestHandler):
                         ready, message = False, str(err)
                     google_sandbox = dict(ready=ready, message=message)
                 return self.send(200,dict(name=name,sessions=sessions,progress=progress,
-                    years=calendar_years(db),snapshot=self.server.snapshot,google_sandbox=google_sandbox,
+                    years=calendar_years(db),snapshot=snapshot,scenario=scenario,google_sandbox=google_sandbox,
                     alerts=trainer_alerts(db,entity) if trainer else []))
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})
         return self.admin_get()
@@ -124,6 +142,10 @@ class Handler(BaseHTTPRequestHandler):
                 dr,cal=[],[]
                 drivers=[dict(id=i,shift=s,nationality=n) for i,(s,n) in enumerate(roster(seed,dr),1)]
                 years=[2026,2027]
+                if hasattr(self, 'server'):
+                    with closing(connect(self.server.db_path)) as db:
+                        base_years = calendar_years(db)
+                    years = list(range(base_years[0], base_years[-1] + 1))
                 dates=[block for year in years for block in blocks(year,seed,cal)]
                 sessions=[dict(slot,title=COURSES[slot['course_id']-1],trainer=f"Trainer {slot['trainer_id']}")
                           for block in dates for slot in session_slots(block,range(1,5))]
@@ -132,12 +154,13 @@ class Handler(BaseHTTPRequestHandler):
                             calendar=dict(labels=[['Week 1','Week 2'],WEEKDAYS],training=encode(reference_calendar(0)[:1])[0].tolist(),samples=cal)),
                     evaluation={name:json.loads((ROOT/(name+'_evaluation.json')).read_text()) for name in ('calendar','roster')}))
             except (ValueError,ImportError,OSError) as err:return self.send(400,{'error':str(err)})
-        db=connect(self.server.db_path)
+        path, scenario, as_of = self.data_context()
+        db=connect(path)
         try:
             if url.path=='/api/moirai':
                 try:
-                    snapshot=date.fromisoformat(self.server.snapshot)
-                    review=date.fromisoformat(parse_qs(url.query).get('date',[self.server.snapshot])[0])
+                    snapshot=date.fromisoformat(as_of)
+                    review=date.fromisoformat(parse_qs(url.query).get('date',[as_of])[0])
                     with db:
                         db.execute('begin')
                         return self.send(200,compare(db,review,snapshot))
@@ -149,12 +172,12 @@ class Handler(BaseHTTPRequestHandler):
                 with db:
                     db.execute('begin')
                     return self.send(200,dict(years=calendar_years(db),sessions=calendar_sessions(db),
-                        series=calendar_series(db,self.server.snapshot),snapshot=self.server.snapshot))
+                        series=calendar_series(db,as_of),snapshot=as_of,scenario=scenario))
             if url.path!='/api/state':return self.send(404,{'error':'Unknown route'})
-            cutoff=parse_qs(url.query).get('date',[self.server.snapshot])[0]
+            cutoff=parse_qs(url.query).get('date',[as_of])[0]
             review = date.fromisoformat(cutoff)
             cutoff = review.isoformat()
-            snapshot = date.fromisoformat(self.server.snapshot)
+            snapshot = date.fromisoformat(as_of)
             with db:
                 db.execute('begin')
                 projection, forecast_error = None, None
@@ -165,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
                 except ForecastUnavailable as err:
                     forecast_error = str(err)
                 targets,curve=tracking(db,cutoff,projection,observed_only=projection is None)
-                payload = dict(targets=targets,curve=curve,date=cutoff,snapshot=self.server.snapshot,
+                payload = dict(targets=targets,curve=curve,date=cutoff,snapshot=as_of,scenario=scenario,
                     forecast=projection.metadata if projection else None,forecast_error=forecast_error,
                     mode='OpenAI' if os.getenv('OPENAI_API_KEY') else 'Offline sampler',
                     audit=rows(db,'select * from decision order by id desc limit 60'),
@@ -193,22 +216,23 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(size))
             if not isinstance(body, dict):
                 raise ValueError('Enter a JSON object.')
-            with closing(connect(self.server.db_path)) as db:
+            path, _, as_of = self.data_context()
+            with closing(connect(path)) as db:
                 if route == '/api/trainee/calendar-sync':
                     if body:
                         raise ValueError('Calendar sync uses your signed-in trainee account.')
-                    return self.send(200, publish_trainee(db, user['entity'], self.server.snapshot))
+                    return self.send(200, publish_trainee(db, user['entity'], as_of))
                 if role == 'trainee':
                     if body:
                         raise ValueError('Your forecast uses your account and the attendance snapshot.')
-                    driver, review = user['entity'], self.server.snapshot
+                    driver, review = user['entity'], as_of
                 else:
-                    review = body.get('date', self.server.snapshot)
+                    review = body.get('date', as_of)
                     if not isinstance(review, str):
                         raise ValueError('Choose a review date.')
                     driver = body.get('driver')
                 review = date.fromisoformat(review)
-                snapshot = date.fromisoformat(self.server.snapshot)
+                snapshot = date.fromisoformat(as_of)
                 if route == '/api/moirai-message':
                     with db:
                         db.execute('begin')
@@ -252,7 +276,20 @@ class Handler(BaseHTTPRequestHandler):
         if self.path in ('/api/trainee/calendar-sync', '/api/forecast-message', '/api/moirai-message'):
             return self.forecast_or_trainee_action(user)
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})
-        db=connect(self.server.db_path)
+        if self.path=='/api/scenario':
+            try:
+                size = int(self.headers.get('Content-Length','0'))
+                if not 0 < size <= 4096:
+                    raise ValueError('Invalid request size.')
+                body = json.loads(self.rfile.read(size))
+                return self.send(200, {'scenario': scenarios.activate(self.server.db_path, self.server.snapshot, body)})
+            except ValueError as err:
+                return self.send(400, {'error': str(err)})
+            except (OSError, RuntimeError, ImportError, sqlite3.Error) as err:
+                logging.getLogger(__name__).error('Scenario generation failed: %s', err)
+                return self.send(503, {'error': 'Scenario generation failed. The active dataset was preserved.'})
+        path, _, as_of = self.data_context()
+        db=connect(path)
         try:
             size=int(self.headers.get('Content-Length','0'))
             if not 0<size<=4096:raise ValueError('Invalid request size')
@@ -260,10 +297,10 @@ class Handler(BaseHTTPRequestHandler):
             db.execute('begin immediate')
             if self.path=='/api/plan':
                 cutoff=body['date']
-                if cutoff<self.server.snapshot:raise ValueError('Choose the snapshot date or later to plan.')
-                result=propose(db,cutoff,body.get('n',6),self.server.snapshot)
+                if cutoff<as_of:raise ValueError('Choose the snapshot date or later to plan.')
+                result=propose(db,cutoff,body.get('n',6),as_of)
             elif self.path=='/api/accept':
-                accept(db,body['id'],self.server.snapshot); result={'accepted':True}
+                accept(db,body['id'],as_of); result={'accepted':True}
             elif self.path=='/api/sync':result={'synced':publish(db)}
             else:raise ValueError('Unknown route')
             db.commit();self.send(200,result)

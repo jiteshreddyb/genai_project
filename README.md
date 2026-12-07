@@ -38,7 +38,7 @@ python3 simulate.py disrupted.sqlite --year 2026 --years 1 --seed 42 --disruptio
 python3 attendance_stream.py --db disrupted.sqlite > disrupted-attendance.ndjson
 ```
 
-The optional `routine` and `stress` profiles sample seasonal, multi-day driver and trainer absences and shared site closures. One trainer or site episode can affect many bookings. The simulator keeps the original schedule and records the affected bookings plus their baseline statuses. Episode end dates are exclusive, and the observation snapshot hides future outcomes. Keep the calendar seed fixed and vary `--disruption-seed` for repeated stress tests. Profile probabilities are synthetic assumptions. An improved schedule would need to demonstrate better outcomes on the same test scenarios.
+The optional `routine` and `stress` profiles use the month's seasonality and scheduled duties in the next seven days to sample availability episodes. The model distinguishes illness, leave and shared site closures, with separate durations, notice dates, conditional illness extensions and possible early returns. It keeps the base schedule, records each affected booking's baseline status and shows when a shared disruption cancelled a class. The estimated absence determines which bookings are disrupted. The earlier return date is retained for later recovery planning. Episode end dates are exclusive. Outcomes are simulated only for dates before the observation snapshot. Keep the calendar seed fixed and vary `--disruption-seed` for matched stress tests. The probabilities and duration distributions are synthetic assumptions.
 
 The design builds on the separation of scheduling and disruption simulation in [Van Kempen et al. (2022), Section 3.3](https://doi.org/10.1016/j.trpro.2022.02.053). The driver-training implementation adds a shared site-closure mechanism and preserves an affected-booking trace for paired comparisons.
 
@@ -110,7 +110,7 @@ The reference generator shuffles five equally represented nationalities across a
 
 ## Local VAE generation lab
 
-Install NumPy, run python3 app.py, and open http://127.0.0.1:8765. The default dual_vae_scenario.sqlite contains the seed-42 roster and session schedule. The VAE generation lab runs both saved decoders locally on each seed request. It shows all 40 drivers and all 48 monthly course blocks. Each block has four two-hour sessions with 12 seats per trainer. Browse the generated session calendar to compare seeds. Alternative previews leave the planning database intact. To use a preview for planning, run python3 simulate.py preview.sqlite --seed YOUR_SEED and launch python3 app.py --db preview.sqlite.
+Open the admin **VAE Generator**, enter any seed from 0 to 4294967295 or click **Random seed**, and select **Routine**, **Stress** or **None**. **Generate & activate** saves the generated roster, annual targets, class calendar, trainee assignments and observed attendance. Refresh an existing trainer or trainee workspace to see the active classes. Seed, profile and attendance snapshot identify a saved scenario. Selecting the same inputs reopens that scenario with its saved changes. **Restore original scenario** switches back to the original database. The admin lab also shows the decoder inputs and generated roster. Each fresh two-year scenario has 40 drivers and 48 course blocks, with four sessions per block.
 
 Run python3 calendar_vae.py to retrain the calendar VAE. It learns from 80 synthetic years, selects weights on 10 validation years and compares its raw samples against 10 held-out years. The model samples the week within a two-week period and a weekday. Each month's first period is reserved for Defensive driving and its second for Hazard response. Trainer allocation and times follow scheduling rules. The first and last blocks use the first and last weekdays of each year. The lab shows both sampled and final dates.
 
@@ -138,11 +138,11 @@ Checkpoints are saved locally. When the forecast's attendance cutoff predates th
 
 ## Hosted synthetic preview
 
-The Vercel preview generates a seed-42 SQLite scenario in temporary storage and provides role, VAE, calendar, and observed tracking views. The local app runs Moirai, generates and approves redistribution plans, drafts forecast messages, and syncs to Google Calendar.
+The Vercel preview generates a seed-42 SQLite scenario in temporary storage and provides role, VAE, calendar, and observed tracking views. Activated seeds in this preview use temporary storage tied to the browser session. The local app runs Moirai, generates and approves redistribution plans, drafts forecast messages, and syncs to Google Calendar.
 
 ## Full deployment on f437.xyz
 
-Deploy one Docker web service from this directory, with a persistent volume writable at `/data` and `/healthz` as the health check. The image exposes the deployment platform's `PORT` (10000 by default). The database and downloaded Moirai weights are stored on the volume. Set `TRAINING_ADMIN_PASSWORD` to a strong password of at least 16 characters in the host's secret settings. The image initializes a synthetic database on first boot. It bootstraps just the administrator account, then keeps the trainer and trainee accounts that you provision on the volume. Set the Google Calendar settings and `OPENAI_API_KEY` on the service when you need live sync and LLM-assisted drafts.
+Deploy one Docker web service from this directory, with a persistent volume writable at `/data` and `/healthz` as the health check. The image exposes the deployment platform's `PORT` (10000 by default). The base database, generated scenario databases and downloaded Moirai weights are stored on the volume. Set `TRAINING_ADMIN_PASSWORD` to a strong password of at least 16 characters in the host's secret settings. The image initializes a synthetic database on first boot. It bootstraps just the administrator account, then keeps the trainer and trainee accounts that you provision on the volume. Set the Google Calendar settings and `OPENAI_API_KEY` on the service when you need live sync and LLM-assisted drafts.
 
 | Address | Workspace |
 | --- | --- |

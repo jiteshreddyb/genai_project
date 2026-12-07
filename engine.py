@@ -61,9 +61,21 @@ def calendar_years(db):
 def calendar_sessions(db, year=None):
     where, bounds = ('', ()) if year is None else (
         'where o.start>=? and o.start<?', (f'{year}-01-01', f'{year+1}-01-01'))
-    return rows(db, f"""select o.*,c.title,t.name trainer from open_seats o
+    sessions = rows(db, f"""select o.*,c.title,t.name trainer from open_seats o
         join course c on c.id=o.course_id join trainer t on t.id=o.trainer_id
         {where} order by o.start,o.id""", bounds)
+    annotate_disrupted_classes(db, sessions)
+    return sessions
+
+
+def annotate_disrupted_classes(db, sessions):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='disrupted_session'").fetchone():
+        return
+    cancelled = {r['id']: r for r in db.execute('SELECT * FROM disrupted_session')}
+    for session in sessions:
+        event = cancelled.get(session['id'])
+        if event:
+            session.update(status='cancelled', disruption=event['cause'], disruption_known_at=event['known_day'])
 
 def calendar_series(db, snapshot):
     """Monthly seat-hours at the attendance snapshot, across all scenario years."""
