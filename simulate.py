@@ -66,9 +66,6 @@ def generate(path, year, years, seed, as_of):
         from logins import export_csv, ADMIN_USER, ADMIN_PASSWORD
         export_csv(path.with_suffix('.logins.csv'), [(ADMIN_USER, ADMIN_PASSWORD, 'admin', '')] + new_logins)
         
-        db.close()
-        import os
-        os.link(stage,path)
 
 if __name__=='__main__':
     ap=argparse.ArgumentParser()
