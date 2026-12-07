@@ -166,13 +166,15 @@
   const submit = document.getElementById('submit');
   const error = document.getElementById('error');
   const preview = document.body.hasAttribute('data-preview');
-  const fixedRole = document.body.dataset.role;
-  const admin = !preview && !fixedRole && new URLSearchParams(location.search).get('role') === 'admin';
+  const portal = document.body.dataset.portal;
+  const admin = !preview && !portal && new URLSearchParams(location.search).get('role') === 'admin';
 
-  if (fixedRole) {
+  if (portal) {
     adminLink.hidden = true;
     document.getElementById('roles').hidden = true;
-    document.getElementById('heading').textContent = fixedRole[0].toUpperCase() + fixedRole.slice(1) + ' login';
+    const heading = portal === 'admin' ? 'Admin login' : 'Training Portal';
+    document.getElementById('heading').textContent = heading;
+    document.title = heading + ' | Driver Training Optimiser';
   } else if (preview) {
     adminLink.href = '/demo/admin';
     document.getElementById('credentials').hidden = true;
@@ -189,7 +191,7 @@
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    const role = fixedRole || (admin ? 'admin' : form.elements.role.value);
+    const role = portal === 'training' ? undefined : (portal === 'admin' || admin ? 'admin' : form.elements.role.value);
     if (preview) {
       location.assign('/demo/' + role);
       return;

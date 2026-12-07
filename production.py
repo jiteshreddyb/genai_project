@@ -1,4 +1,4 @@
-"""Single deployment for the three HTTPS portals."""
+"""Serve the admin workspace and the shared Training Portal over HTTPS."""
 import argparse
 from contextlib import closing
 from datetime import date
@@ -50,7 +50,13 @@ def create_app(db_path=None, snapshot=None, domain=None):
     if domain is None:
         domain = os.getenv('TRAINING_DOMAIN', 'f437.xyz')
     date.fromisoformat(snapshot)
-    hosts = {f'{role}.{domain.lower()}': role for role in ('admin', 'trainer', 'trainee')}
+    domain = domain.strip().lower().rstrip('.')
+    portal_host = f'portal.{domain}'
+    hosts = {
+        f'admin.{domain}': ('admin', ('admin',)),
+        portal_host: ('training', ('trainer', 'trainee')),
+    }
+    legacy_hosts = {f'trainer.{domain}', f'trainee.{domain}'}
 
     def application(environ, start_response):
         method, path = environ['REQUEST_METHOD'], environ.get('PATH_INFO') or '/'
@@ -73,16 +79,23 @@ def create_app(db_path=None, snapshot=None, domain=None):
             healthy = db_path.is_file()
             return status(200 if healthy else 503, {'ready': healthy})
         host = environ.get('HTTP_HOST', '').lower().removesuffix(':443')
+        if host in legacy_hosts:
+            location = f'https://{portal_host}/'
+            if method in ('GET', 'HEAD'):
+                return respond(302, b'', [('Location', location), ('Content-Type', 'text/plain'),
+                                          ('Cache-Control', 'no-store')])
+            return status(403, {'error': f'Sign in at {location}.'})
         if host not in hosts:
-            return status(404, {'error': 'Use one of the three training portal addresses.'})
+            return status(404, {'error': 'Open the Training Portal or the admin workspace.'})
         try:
             length = int(environ.get('CONTENT_LENGTH') or '0')
         except ValueError:
             return status(400, {'error': 'Invalid request size.'})
         if not 0 <= length <= 4096:
             return status(413, {'error': 'Invalid request size.'})
+        portal, allowed_roles = hosts[host]
         server = SimpleNamespace(db_path=db_path, snapshot=snapshot, server_port=443,
-                                 role=hosts[host], origin=f'https://{host}')
+                                 portal=portal, allowed_roles=allowed_roles, origin=f'https://{host}')
         handler = WebRequest(server, environ, path, length)
         handler.do_POST() if method == 'POST' else handler.do_GET()
         return respond(handler.status, handler.wfile.getvalue(), handler.response_headers)

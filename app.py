@@ -28,12 +28,11 @@ class Handler(BaseHTTPRequestHandler):
             if role is not None and role not in ('admin','trainer','trainee'):raise ValueError
         except (ValueError,AttributeError):
             return self.send(400,{'error':'Invalid request'})
-        host_role = getattr(self.server, 'role', None)
-        if host_role and role not in (None, host_role):
+        allowed_roles = getattr(self.server, 'allowed_roles', None)
+        if allowed_roles is not None and role is not None and role not in allowed_roles:
             return self.send(403, {'error':'Use the sign-in page for your account role.'})
-        role = host_role or role
         with closing(connect(self.server.db_path)) as db:
-            token=logins.login(db,username,password,role=role)
+            token=logins.login(db,username,password,role=role,allowed_roles=allowed_roles)
         if not token:
             time.sleep(.5)
             return self.send(401,{'error':'Incorrect username or password'})
@@ -66,8 +65,8 @@ class Handler(BaseHTTPRequestHandler):
     def identity(self):
         with closing(connect(self.server.db_path)) as db:
             user = auth.principal(db,self.headers)
-        host_role = getattr(self.server, 'role', None)
-        return user if user and host_role in (None, user['role']) else None
+        allowed_roles = getattr(self.server, 'allowed_roles', None)
+        return user if user and (allowed_roles is None or user['role'] in allowed_roles) else None
 
     def do_GET(self):
         url=urlsplit(self.path)
@@ -77,9 +76,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path=='/':
             page='index.html' if not user else ('dashboard.html' if user['role']=='admin' else 'portal.html')
             html = (ROOT/page).read_bytes()
-            host_role = getattr(self.server, 'role', None)
-            if not user and host_role:
-                html = html.replace(b'<body>', f'<body data-role="{host_role}">'.encode(), 1)
+            portal = getattr(self.server, 'portal', None)
+            if not user and portal:
+                html = html.replace(b'<body>', f'<body data-portal="{portal}">'.encode(), 1)
             return self.send(200,html,'text/html; charset=utf-8')
         if not user:return self.send(401,{'error':'Sign in required'})
         if url.path=='/api/me':return self.send(200,{'role':user['role']})

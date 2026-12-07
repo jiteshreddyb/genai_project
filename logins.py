@@ -79,7 +79,7 @@ def sync_logins(db):
     return created
 
 
-def login(db, username, password, *, role=None):
+def login(db, username, password, *, role=None, allowed_roles=None):
     """Check credentials. Returns a new session token (cookie value) or None."""
     init_logins(db)
     row = db.execute('select salt,hash,subject,role from credential join account using(subject) where username=?',
@@ -87,6 +87,8 @@ def login(db, username, password, *, role=None):
     salt = row[0] if row else '00' * 16          # dummy work so unknown users cost the same
     ok = hmac.compare_digest(_hash(password or '', salt), row[1] if row else '0' * 64)
     if not (row and ok and (role is None or role == row[3])):
+        return None
+    if allowed_roles is not None and row['role'] not in allowed_roles:
         return None
     session = secrets.token_urlsafe(32)
     with db:
