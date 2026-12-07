@@ -1,0 +1,134 @@
+"""Local username/password logins for the admin, trainer and trainee portals.
+
+Builds on auth.py: every login maps to a row in `account` (subject = 'local:<username>'),
+so the existing session table and principal() lookup keep working unchanged.
+
+Usage
+-----
+    python3 logins.py --db scenario.sqlite          # create missing logins + admin/admin
+    from logins import setup_logins; setup_logins(db_path)   # call after generating data
+"""
+
+import argparse
+import csv
+import hashlib
+import hmac
+import secrets
+import time
+from pathlib import Path
+
+from auth import digest, init_auth
+from engine import connect
+
+ADMIN_USER = 'admin'
+ADMIN_PASSWORD = 'admin'          # demo credential requested for the project
+ITERATIONS = 200_000
+SESSION_SECONDS = 28800           # matches auth.finish (eight hours)
+
+# role -> (roster table, username prefix)
+ROLES = {'trainer': ('trainer', 'trainer'), 'trainee': ('driver', 'trainee')}
+
+
+def init_logins(db):
+    init_auth(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS credential(
+        username TEXT PRIMARY KEY,
+        salt TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        subject TEXT NOT NULL UNIQUE REFERENCES account(subject))""")
+
+
+def _hash(password, salt):
+    return hashlib.pbkdf2_hmac('sha256', password.encode(), bytes.fromhex(salt), ITERATIONS).hex()
+
+
+def _upsert(db, username, password, role, entity):
+    subject = 'local:' + username
+    salt = secrets.token_hex(16)
+    db.execute('insert into account values(?,?,?) on conflict(subject) do update '
+               'set role=excluded.role, entity=excluded.entity', (subject, role, entity))
+    db.execute('insert into credential values(?,?,?,?) on conflict(username) do update '
+               'set salt=excluded.salt, hash=excluded.hash, subject=excluded.subject',
+               (username, salt, _hash(password, salt), subject))
+    db.execute('delete from login_session where subject=?', (subject,))
+
+
+def ensure_admin(db):
+    """admin / admin, always present and always reset to that password."""
+    _upsert(db, ADMIN_USER, ADMIN_PASSWORD, 'admin', None)
+
+
+def sync_logins(db):
+    """Create a login for every trainer and driver that lacks one. Idempotent.
+
+    Returns a list of (username, password, role, entity) for newly created logins only;
+    existing logins keep their passwords (only hashes are stored).
+    """
+    init_logins(db)
+    created = []
+    with db:
+        ensure_admin(db)
+        for role, (table, prefix) in ROLES.items():
+            for (entity,) in db.execute(f'select id from {table} order by id').fetchall():
+                username = f'{prefix}{entity}'
+                if db.execute('select 1 from credential where username=?', (username,)).fetchone():
+                    continue
+                password = secrets.token_urlsafe(9)
+                _upsert(db, username, password, role, entity)
+                created.append((username, password, role, entity))
+    return created
+
+
+def login(db, username, password):
+    """Check credentials. Returns a new session token (cookie value) or None."""
+    init_logins(db)
+    row = db.execute('select salt,hash,subject from credential where username=?',
+                     ((username or '').strip(),)).fetchone()
+    salt = row[0] if row else '00' * 16          # dummy work so unknown users cost the same
+    ok = hmac.compare_digest(_hash(password or '', salt), row[1] if row else '0' * 64)
+    if not (row and ok):
+        return None
+    session = secrets.token_urlsafe(32)
+    with db:
+        db.execute('delete from login_session where expires<=?', (time.time(),))
+        db.execute('insert into login_session values(?,?,?)',
+                   (digest(session), row[2], time.time() + SESSION_SECONDS))
+    return session
+
+
+def export_csv(path, rows):
+    """Append new plaintext logins to a CSV the project owner can hand out (git-ignore it)."""
+    path = Path(path)
+    new_file = not path.exists()
+    with path.open('a', newline='') as f:
+        w = csv.writer(f)
+        if new_file:
+            w.writerow(['username', 'password', 'role', 'roster_id'])
+        w.writerows(rows)
+
+
+def setup_logins(db_path, csv_path=None):
+    """One call to run after generating/regenerating users. Returns the new logins."""
+    db = connect(Path(db_path))
+    try:
+        created = sync_logins(db)
+    finally:
+        db.close()
+    csv_path = Path(csv_path) if csv_path else Path(db_path).with_suffix('.logins.csv')
+    rows = list(created)
+    if not csv_path.exists():
+        rows.insert(0, (ADMIN_USER, ADMIN_PASSWORD, 'admin', ''))
+    if rows:
+        export_csv(csv_path, rows)
+    return created
+
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(description='Create portal logins for every trainer and trainee')
+    ap.add_argument('--db', type=Path, default=Path(__file__).with_name('dual_vae_scenario.sqlite'))
+    ap.add_argument('--csv', type=Path, help='where to write plaintext logins (default: <db>.logins.csv)')
+    args = ap.parse_args()
+    if not args.db.is_file():
+        ap.error('Database does not exist')
+    made = setup_logins(args.db, args.csv)
+    print(f'{len(made)} new logins created; admin/admin ensured.')
