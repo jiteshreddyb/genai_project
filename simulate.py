@@ -9,6 +9,32 @@ import tempfile
 ROOT = Path(__file__).resolve().parent
 SNAPSHOT = date(2026, 11, 26)
 
+def validate_schedule(db):
+    """Check the initial roster before making the generated database available."""
+    problems = db.execute("""
+        SELECT 'Session exceeds capacity' FROM session s
+        WHERE (SELECT count(*) FROM attendance a WHERE a.session_id=s.id) > s.capacity
+        UNION ALL
+        SELECT 'Trainer outside availability' FROM session s
+        WHERE NOT EXISTS (SELECT 1 FROM trainer_window w
+            WHERE w.trainer_id=s.trainer_id AND w.start<=s.start AND w.end>=s.end)
+        UNION ALL
+        SELECT 'Trainer has overlapping sessions' FROM session s JOIN session x
+        ON x.id>s.id AND x.trainer_id=s.trainer_id AND x.start<s.end AND x.end>s.start
+        UNION ALL
+        SELECT 'Driver has overlapping sessions'
+        FROM attendance a JOIN session s ON s.id=a.session_id
+        JOIN attendance b ON b.driver_id=a.driver_id AND b.session_id>a.session_id
+        JOIN session x ON x.id=b.session_id AND x.start<s.end AND x.end>s.start
+        UNION ALL
+        SELECT 'Driver shift or rest conflict' FROM attendance a JOIN session s ON s.id=a.session_id
+        WHERE EXISTS (SELECT 1 FROM shift w WHERE w.driver_id=a.driver_id
+            AND w.start<datetime(s.end,'+2 hours') AND w.end>datetime(s.start,'-2 hours'))
+        LIMIT 1
+    """).fetchone()
+    if problems:
+        raise ValueError(problems[0])
+
 def generate(path, year, years, seed, as_of):
     rng = random.Random(seed)
     first = date(year, 1, 1)
@@ -22,26 +48,26 @@ def generate(path, year, years, seed, as_of):
         db.execute('PRAGMA foreign_keys=ON')
         drivers = list(range(1, 41))
         from roster_vae import roster
+        from calendar_vae import blocks,COURSES,session_slots
         profiles = dict(zip(drivers, roster(seed)))
         propensities = {d:rng.uniform(.68,.98) for d in drivers}
         for d in drivers:
             db.execute('INSERT INTO driver VALUES(?,?,?,?)',(d,f'Driver {d:02}', *profiles[d]))
-        for k, title in enumerate(['Defensive driving','Hazard response'],1):
+        for k, title in enumerate(COURSES,1):
             db.execute('INSERT INTO course VALUES(?,?)',(k,title))
         for t in range(1,5):
             db.execute('INSERT INTO trainer VALUES(?,?)',(t,f'Trainer {t}'))
             db.executemany('INSERT INTO qualification VALUES(?,?)', [(t,1),(t,2)])
         for y in range(first.year,last.year+1):
             db.executemany('INSERT INTO target VALUES(?,?,?,?)',[(d,k,y,rng.choice([18,20,22])) for d in drivers for k in (1,2)])
-            from calendar_vae import blocks
             for block in blocks(y,seed):
-                k=block['course']
                 day=date.fromisoformat(block['date'])
                 rng.shuffle(drivers)
-                for t in range(1,5):
-                    start,end=f'{day} 15:00:00',f'{day} 17:00:00'
+                for slot in session_slots(block,range(1,5)):
+                    t,start,end=slot['trainer_id'],slot['start'],slot['end']
                     db.execute('INSERT INTO trainer_window VALUES(?,?,?)',(t,start,end))
-                    sid=db.execute('INSERT INTO session(trainer_id,course_id,start,end,capacity) VALUES(?,?,?,?,12)',(t,k,start,end)).lastrowid
+                    sid=db.execute('''INSERT INTO session(trainer_id,course_id,start,end,capacity)
+                        VALUES(:trainer_id,:course_id,:start,:end,:capacity)''',slot).lastrowid
                     for d in drivers[(t-1)*10:t*10]:
                         if rng.random()<.09: continue
                         status='booked'
@@ -55,7 +81,7 @@ def generate(path, year, years, seed, as_of):
                     [(d,f'{day} 06:00:00',f'{day} 12:00:00') if profiles[d][0] == "day" else
                      (d,f'{day} 21:00:00',f'{day+timedelta(days=1)} 03:00:00') for d in drivers])
             day+=timedelta(days=1)
-        db.commit()
+        validate_schedule(db)
 
         from logins import sync_logins
         new_logins = sync_logins(db)

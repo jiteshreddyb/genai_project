@@ -3,3 +3,8 @@
 __pycache__/
 test_*.py
 rebuild.sql
+
+*.logins.csv
+moirai_checkpoints/
+*.safetensors
+.venv-moirai/

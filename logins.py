@@ -23,7 +23,7 @@ from engine import connect
 ADMIN_USER = 'admin'
 ADMIN_PASSWORD = 'admin'          # demo credential requested for the project
 ITERATIONS = 200_000
-SESSION_SECONDS = 28800           # matches auth.finish (eight hours)
+SESSION_SECONDS = 28800           # eight hours
 
 # role -> (roster table, username prefix)
 ROLES = {'trainer': ('trainer', 'trainer'), 'trainee': ('driver', 'trainee')}
@@ -79,14 +79,14 @@ def sync_logins(db):
     return created
 
 
-def login(db, username, password):
+def login(db, username, password, *, role=None):
     """Check credentials. Returns a new session token (cookie value) or None."""
     init_logins(db)
-    row = db.execute('select salt,hash,subject from credential where username=?',
+    row = db.execute('select salt,hash,subject,role from credential join account using(subject) where username=?',
                      ((username or '').strip(),)).fetchone()
     salt = row[0] if row else '00' * 16          # dummy work so unknown users cost the same
     ok = hmac.compare_digest(_hash(password or '', salt), row[1] if row else '0' * 64)
-    if not (row and ok):
+    if not (row and ok and (role is None or role == row[3])):
         return None
     session = secrets.token_urlsafe(32)
     with db:

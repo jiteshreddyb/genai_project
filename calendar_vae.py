@@ -5,6 +5,8 @@ from roster_vae import ROOT,draw,train
 
 WEIGHTS=ROOT/'calendar_weights.npz'
 WEEKDAYS=('Mon','Tue','Wed','Thu','Fri')
+COURSES=('Defensive driving','Hazard response')
+SESSION_CAPACITY=12
 
 def reference_calendar(seed):
     rng=np.random.default_rng(seed)
@@ -26,11 +28,21 @@ def blocks(year,seed,traces=None):
         # The two courses use disjoint 14-day periods, avoiding collisions.
         day=first+timedelta(days=int((weekday-first.weekday())%7+7*week+14*(course-1)))
         raw=day
-        if index==0:day=first
-        if index==23:day=date(year,12,31)
+        if index==0:
+            day=first+timedelta(days=7-first.weekday()) if first.weekday()>=5 else first
+        if index==23:
+            last=date(year,12,31)
+            day=last-timedelta(days=max(0,last.weekday()-4))
         result.append(dict(course=course,date=day.isoformat(),sampled_date=raw.isoformat(),
-                           weekday=WEEKDAYS[weekday],week=int(week)+1,boundary=index in (0,23)))
+                           weekday=WEEKDAYS[weekday],scheduled_weekday=WEEKDAYS[day.weekday()],
+                           week=int(week)+1,boundary=index in (0,23)))
     return result
+
+def session_slots(block, trainer_ids):
+    day=block['date']
+    course=block['course']
+    return [dict(trainer_id=trainer,course_id=course,start=f'{day} 15:00:00',
+                 end=f'{day} 17:00:00',capacity=SESSION_CAPACITY) for trainer in trainer_ids]
 
 if __name__=='__main__':
     train(reference_calendar,WEIGHTS,ROOT/'calendar_evaluation.json',

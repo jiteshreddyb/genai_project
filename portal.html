@@ -1,28 +1,119 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Driver training</title>
-<style>[hidden]{display:none!important}body{background:#f5f5ef;color:#183e33;font:16px system-ui;margin:5vw auto;max-width:980px;padding:18px}h1{font:44px Georgia}section{background:white;border:1px solid #d7ded3;border-radius:10px;margin:15px 0;padding:20px;overflow:auto}button,a{background:#205442;color:white;border:0;border-radius:5px;padding:10px 16px;display:inline-block}input{border:1px solid #d7ded3;border-radius:5px;padding:10px;font:inherit;margin-right:6px}form{margin:14px 0}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:8px;border-bottom:1px solid #ddd}</style>
-<main><h1 id="heading">Driver training</h1><p id="note"></p>
-<form id="pw"><input id="u" placeholder="Username" autocomplete="username" required><input id="p" type="password" placeholder="Password" autocomplete="current-password" required><button>Sign in</button></form>
-<a id="login" href="/auth/login">Sign in with Google</a><button hidden id="logout">Sign out</button><div id="content"></div></main>
+<link rel="stylesheet" href="/theme.css">
+<style>
+.workspace { --workspace-width: 1040px; }
+#note { color: var(--muted); margin: 8px 0 0; }
+#note:empty { display: none; }
+#forecastDraft { white-space: pre-line; }
+</style>
+<body class="workspace">
+<header class="workspace-header">
+  <strong class="brand">Driver Training Optimiser</strong>
+  <div class="workspace-actions"><!-- preview-controls --><button hidden id="logout" class="outline-button">Sign out</button></div>
+</header>
+<main class="workspace-main">
+  <h1 id="heading">Driver training</h1>
+  <p id="note"></p>
+  <section class="card">
+    <h2 id="calendarHeading">Training calendar</h2>
+    <training-calendar id="calendar"></training-calendar>
+  </section>
+  <section id="googleSandbox" class="card" hidden>
+    <h2>Google Calendar sandbox</h2>
+    <p id="sandboxStatus" role="status"></p>
+    <button id="sandboxSync" type="button" class="outline-button">Sync my bookings</button>
+  </section>
+  <section id="forecastPanel" class="card" hidden>
+    <h2>My training outlook</h2>
+    <button id="forecastButton" type="button" class="outline-button">Generate forecast message</button>
+    <p id="forecastStatus" role="status"></p>
+    <p id="forecastDraft"></p>
+  </section>
+  <div id="content"></div>
+</main>
+<script src="/training-calendar.js"></script>
 <script>
 const el=id=>document.getElementById(id);
-function show(title,headers,rows){
- const panel=document.createElement('section'),heading=document.createElement('h2'),table=document.createElement('table');
- heading.textContent=title;panel.append(heading,table);el('content').append(panel);
- for(const [i,row] of [headers,...rows].entries()){const tr=table.insertRow();for(const value of row){const cell=document.createElement(i?'td':'th');cell.textContent=value;tr.append(cell)}}
+async function post(path) {
+ const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+ const data = await response.json();
+ if (!response.ok) throw Error(data.error);
+ return data;
+}
+el('sandboxSync').onclick = async () => {
+ const button = el('sandboxSync');
+ button.disabled = true;
+ el('sandboxStatus').textContent = 'Syncing your bookings…';
+ try {
+  const data = await post('/api/trainee/calendar-sync');
+  el('sandboxStatus').textContent = `${data.added} bookings added, ${data.removed} removed.`;
+ } catch (error) {
+  el('sandboxStatus').textContent = error.message;
+ } finally {
+  button.disabled = false;
+ }
+};
+el('forecastButton').onclick = async () => {
+ const button = el('forecastButton');
+ button.disabled = true;
+ el('forecastDraft').textContent = '';
+ el('forecastStatus').textContent = 'Preparing your forecast…';
+ try {
+  const draft = await post('/api/forecast-message');
+  el('forecastStatus').textContent = draft.source;
+  el('forecastDraft').textContent = draft.message;
+ } catch (error) {
+  el('forecastStatus').textContent = error.message;
+ } finally {
+  button.disabled = false;
+ }
+};
+function show(title, headers, rows) {
+ const panel = document.createElement('section');
+ const heading = document.createElement('h2');
+ const scroll = document.createElement('div');
+ const table = document.createElement('table');
+ panel.className = 'card';
+ heading.textContent = title;
+ scroll.className = 'table-scroll';
+
+ const header = table.createTHead().insertRow();
+ for (const value of headers) {
+  const cell = document.createElement('th');
+  cell.scope = 'col';
+  cell.textContent = value;
+  header.append(cell);
+ }
+ const body = table.createTBody();
+ for (const row of rows) {
+  const tr = body.insertRow();
+  for (const value of row) tr.insertCell().textContent = value;
+ }
+ scroll.append(table);
+ panel.append(heading, scroll);
+ el('content').append(panel);
 }
 async function load(){
- const response=await fetch('/api/me');if(!response.ok)return;
- const me=await response.json();el('login').hidden=true;el('login').style.display='none';el('pw').hidden=true;el('logout').hidden=false;
+ const response=await fetch('/api/me');
+ if(response.status===401){location.replace('/');return;}
+ if(!response.ok)throw Error('Could not load account');
+ const me=await response.json();el('logout').hidden=false;
  const trainer=me.role==='trainer';
  el('heading').textContent=trainer?'Trainer workspace':'Trainee workspace';
  const res=await fetch('/api/workspace');if(!res.ok)throw Error('Could not load workspace');
  const d=await res.json();el('note').textContent=d.name+' · Attendance snapshot '+d.snapshot;
  if(!trainer)show('My training progress',['Course','Year','Target hours','Completed hours','Booked hours'],d.progress.map(r=>[r.title,r.year,r.target_hours,r.completed_hours,r.booked_hours]));
- show(trainer?'My teaching calendar':'My training calendar',['Date and time','Course',trainer?'Assigned trainees':'Attendance'],d.sessions.map(r=>[r.start,r.title,trainer?r.roster:r.status]));
+ if (d.google_sandbox) {
+  el('googleSandbox').hidden = false;
+  el('forecastPanel').hidden = false;
+  el('sandboxStatus').textContent = d.google_sandbox.message;
+  el('sandboxSync').disabled = !d.google_sandbox.ready;
+ }
+ el('calendarHeading').textContent=trainer?'My teaching calendar':'My training calendar';
+ el('calendar').setSchedule(d);
 }
-el('pw').onsubmit=async e=>{e.preventDefault();
- const r=await fetch('/auth/password',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:el('u').value,password:el('p').value})});
- if(r.ok)location.href='/';else el('note').textContent=(await r.json()).error};
 el('logout').onclick=async()=>{await fetch('/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});location.href='/'};
 load().catch(e=>el('note').textContent=e.message)
-</script></html>
+</script>
+</body>
+</html>

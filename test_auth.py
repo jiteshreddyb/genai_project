@@ -1,5 +1,6 @@
-import io
 import sqlite3
+import json
+from io import BytesIO
 import tempfile
 import time
 import unittest
@@ -8,7 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from app import Handler,ROOT
 import auth
-from engine import connect
+import logins
+from engine import connect, init
 
 class Roles(unittest.TestCase):
     def setUp(self):
@@ -18,9 +20,13 @@ class Roles(unittest.TestCase):
             fixture.executescript((ROOT / 'rebuild.sql').read_text())
         fixture.close()
         self.db=connect(self.path);self.addCleanup(self.db.close);auth.init_auth(self.db)
-    def call(self,path,role=None,method='GET'):
+    def call(self,path,role=None,method='GET',body=None):
         h=Handler.__new__(Handler);h.server=SimpleNamespace(db_path=self.path,server_port=8765,snapshot='2026-11-26')
         h.headers={'Content-Type':'application/json'}
+        if body is not None:
+            data = json.dumps(body).encode()
+            h.headers['Content-Length'] = str(len(data))
+            h.rfile = BytesIO(data)
         if role:
             with self.db:
                 auth.provision(self.db,role,role,None if role=='admin' else 1)
@@ -28,6 +34,20 @@ class Roles(unittest.TestCase):
             h.headers['Cookie']='training_session=secret'
         h.path=path;h.send=lambda code,value,*args:(code,value)
         return getattr(h,'do_'+method)()
+    def test_calendar_and_forecast_actions_are_scoped(self):
+        init(self.db)
+        with patch('app.publish_trainee', return_value={'added': 2, 'removed': 0}) as sync:
+            self.assertEqual(self.call('/api/trainee/calendar-sync','trainee','POST',{'driver':2})[0],400)
+            sync.assert_not_called()
+            self.assertEqual(self.call('/api/trainee/calendar-sync','trainee','POST',{})[0],200)
+            self.assertEqual(sync.call_args.args[1:],(1,'2026-11-26'))
+        self.assertEqual(self.call('/api/forecast-message','trainee','POST',{'driver':2})[0],400)
+        with patch.dict('os.environ', {'OPENAI_API_KEY':''}):
+            code, draft = self.call('/api/forecast-message','trainee','POST',{})
+        self.assertEqual(code,200)
+        self.assertEqual(draft['trainee'],self.db.execute('select name from driver where id=1').fetchone()[0])
+        self.assertIn('2026-11-26',draft['message'])
+        self.assertEqual(self.call('/api/moirai-message','trainee','POST',{})[0],403)
     def test_private_endpoints(self):
         self.assertEqual(self.call('/api/state')[0],401)
         for role in ['trainer','trainee']:
@@ -39,14 +59,24 @@ class Roles(unittest.TestCase):
             self.assertEqual(len(payload['sessions']),expected)
             self.assertTrue(all(row['driver_id']==1 for row in payload['progress']))
             with self.db:self.db.execute('delete from login_session')
-    def test_login_exchange(self):
-        with self.db:auth.provision(self.db,'google-user','trainee',1)
-        with patch.dict('os.environ',GOOGLE_CLIENT_ID='test',GOOGLE_CLIENT_SECRET='test'):
-            state,_=auth.begin(self.db,'http://127.0.0.1:8765/auth/callback')
-            params={'state':[state],'code':['code']}
-            with self.assertRaises(ValueError):auth.finish(self.db,'callback',{},params)
-            headers={'Cookie':'training_state='+state}
-            with patch('auth.urlopen',side_effect=[io.BytesIO(b'{"access_token":"test"}'),io.BytesIO(b'{"sub":"google-user"}')]):
-                token,_=auth.finish(self.db,'callback',headers,params)
-            self.assertEqual(auth.principal(self.db,{'Cookie':'training_session='+token})['role'],'trainee')
-            with self.assertRaises(ValueError):auth.finish(self.db,'callback',headers,params)
+    def test_password_login_for_each_role(self):
+        for role in ('admin', 'trainer', 'trainee'):
+            entity = None if role == 'admin' else 1
+            with self.subTest(role=role):
+                with self.db:
+                    logins.init_logins(self.db)
+                    logins._upsert(self.db, role, 'test-password', role, entity)
+                self.assertIsNone(logins.login(self.db, role, 'wrong-password'))
+                other_role = 'trainer' if role == 'admin' else 'admin'
+                self.assertIsNone(logins.login(self.db, role, 'test-password', role=other_role))
+                token = logins.login(self.db, role, 'test-password', role=role)
+                user = auth.principal(self.db, {'Cookie': f'training_session={token}'})
+                self.assertEqual((user['role'], user['entity']), (role, entity))
+
+    def test_google_sign_in_is_unavailable(self):
+        status, page = self.call('/')
+        self.assertEqual(status, 200)
+        self.assertIn(b'/auth/password', page)
+        self.assertNotIn(b'Sign in with Google', page)
+        for path in ('/auth/login', '/auth/callback'):
+            self.assertEqual(self.call(path)[0], 401)

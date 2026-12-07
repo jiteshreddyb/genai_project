@@ -9,7 +9,7 @@ from urllib.error import HTTPError
 import engine
 import integrations
 import planner
-from simulate import generate,ROOT
+from simulate import generate,ROOT,validate_schedule
 
 class Workflow(unittest.TestCase):
     def setUp(self):
@@ -64,6 +64,36 @@ class Workflow(unittest.TestCase):
             with self.db:self.assertEqual(integrations.publish(self.db),1)
             self.assertEqual(api.call_args.args[-1],'PATCH')
             self.assertEqual(integrations.publish(self.db),0)
+    def test_trainee_calendar_retry_and_cancellation(self):
+        first = 'driver1@group.calendar.google.com'
+        second = 'driver2@group.calendar.google.com'
+        settings = dict(GOOGLE_ACCESS_TOKEN='test', GOOGLE_TRAINEE_CALENDARS=json.dumps({'1':first,'2':second}))
+        bookings = self.db.execute("""select s.id from attendance a join session s on s.id=a.session_id
+            where a.driver_id=1 and a.status='booked' and s.start>=? order by s.start,s.id""",(self.day,)).fetchall()
+        self.assertTrue(bookings)
+        with patch.dict('os.environ',settings),patch('integrations.request') as api:
+            api.side_effect = [OSError('response interrupted')]
+            with self.assertRaises(OSError):
+                integrations.publish_trainee(self.db,1,self.day)
+            first_id = api.call_args.args[2]['id']
+            api.side_effect = [HTTPError('mock',409,'exists',{},None)] + [{}]*(len(bookings))
+            api.reset_mock()
+            self.assertEqual(integrations.publish_trainee(self.db,1,self.day),{'added':len(bookings),'removed':0})
+            self.assertEqual(api.call_args_list[0].args[2]['id'],first_id)
+            self.assertTrue(all('driver1%40group.calendar.google.com' in call.args[0] for call in api.call_args_list))
+            self.assertNotIn('roster',str(api.call_args_list))
+            api.reset_mock()
+            api.side_effect = None
+            self.assertEqual(integrations.publish_trainee(self.db,1,self.day),{'added':0,'removed':0})
+            api.assert_not_called()
+            with self.db:
+                self.db.execute("update attendance set status='cancelled' where driver_id=1 and session_id=?",(bookings[0][0],))
+            self.assertEqual(integrations.publish_trainee(self.db,1,self.day),{'added':0,'removed':1})
+            self.assertTrue(api.call_args.args[0].endswith(first_id))
+            self.assertEqual(api.call_args.args[-1],'DELETE')
+        with patch.dict('os.environ',GOOGLE_TRAINEE_CALENDARS=json.dumps({'1':first,'2':first})):
+            with self.assertRaisesRegex(ValueError,'different'):
+                integrations.trainee_calendar(1)
     def test_offline_dashboard_routes(self):
         from app import Handler
         from io import BytesIO
@@ -82,6 +112,11 @@ class Workflow(unittest.TestCase):
         with patch.dict('os.environ',OPENAI_API_KEY=''):
             self.assertIn(b'Training calendar',call('GET','/'))
             self.assertEqual(len(call('GET','/api/state')['targets']),80)
+            calendar=call('GET','/api/calendar')
+            self.assertEqual(calendar['years'],[2026,2027])
+            self.assertEqual(len(calendar['series']),24)
+            self.assertEqual({r['start'][:4] for r in calendar['sessions']},{'2026','2027'})
+            self.assertIsNone(calendar['series'][-1]['completed'])
             plans=call('POST','/api/plan',{'date':self.day,'n':24})
             self.assertTrue(plans)
             call('POST','/api/accept',{'id':plans[0]['id']})
@@ -89,9 +124,35 @@ class Workflow(unittest.TestCase):
     def test_reproducible_simulator(self):
         p=self.path.parent/'new.sqlite';q=self.path.parent/'again.sqlite'
         for dest in [p,q]: generate(dest,2026,2,123,date(2026,11,26))
-        self.assertEqual(p.read_bytes(),q.read_bytes())
         db=engine.connect(p)
+        other=engine.connect(q)
+        self.addCleanup(db.close)
+        self.addCleanup(other.close)
+        for name in ('driver','trainer','course','qualification','target','shift','trainer_window','session','attendance','account'):
+            self.assertEqual(db.execute(f'select * from {name} order by rowid').fetchall(),
+                             other.execute(f'select * from {name} order by rowid').fetchall(),name)
+        self.assertNotEqual(db.execute('select salt from credential where username="admin"').fetchone()[0],
+                            other.execute('select salt from credential where username="admin"').fetchone()[0])
         self.assertEqual(tuple(db.execute('select count(*),min(date(start)),max(date(end)) from session').fetchone()),(192,'2026-01-01','2027-12-31'))
         self.assertFalse(db.execute('pragma foreign_key_check').fetchall())
-        db.close()
+        validate_schedule(db)
+        with db:
+            sid=db.execute('select session_id from attendance limit 1').fetchone()[0]
+            db.execute('update session set capacity=1 where id=?',(sid,))
+        with self.assertRaisesRegex(ValueError,'capacity'):
+            validate_schedule(db)
+    def test_forecast_remembers_attendance_across_new_year(self):
+        with self.db:
+            source=self.db.execute("""select a.driver_id,a.session_id,s.course_id,s.start,s.end from attendance a
+                join session s on s.id=a.session_id where s.start like '2026-12%' limit 1""").fetchone()
+            self.db.execute('update attendance set status=\'present\' where driver_id=? and session_id=?',source[:2])
+        driver,_,course,_,_=source
+        targets,_=engine.tracking(self.db,'2027-01-01')
+        target=next(r for r in targets if (r['driver_id'],r['course_id'])==(driver,course))
+        counts=self.db.execute("""select count(*),sum(a.status='present') from attendance a join session s on s.id=a.session_id
+             where a.driver_id=? and s.course_id=? and date(s.start) between '2026-10-03' and '2026-12-31'
+             and a.status in ('present','absent','cancelled')""",(driver,course)).fetchone()
+        self.assertGreater(counts[0],0)
+        self.assertEqual(target['actual'],0)
+        self.assertAlmostEqual(target['rate'],(2+counts[1])/(3+counts[0]))
 if __name__=='__main__':unittest.main()

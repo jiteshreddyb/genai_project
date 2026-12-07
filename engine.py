@@ -20,6 +20,10 @@ def init(db):
     CREATE TABLE IF NOT EXISTS plan(id TEXT PRIMARY KEY,cutoff TEXT,actions TEXT,score REAL,alert TEXT,state TEXT DEFAULT 'offered');
     CREATE TABLE IF NOT EXISTS burden(driver_id INTEGER REFERENCES driver,year INTEGER,plan_id TEXT REFERENCES plan);
     CREATE TABLE IF NOT EXISTS calendar_queue(session_id INTEGER PRIMARY KEY REFERENCES session,revision INTEGER DEFAULT 1,synced INTEGER DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS trainee_calendar_event(
+        driver_id INTEGER REFERENCES driver, calendar_id TEXT, session_id INTEGER REFERENCES session,
+        event_id TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(driver_id,calendar_id,session_id));
     CREATE TABLE IF NOT EXISTS setting(key TEXT PRIMARY KEY,value TEXT);
     """)
     if not db.execute("select 1 from setting where key='namespace'").fetchone():
@@ -37,24 +41,56 @@ def init(db):
 def audit(db,kind,data):
     db.execute('insert into decision(kind,detail) values(?,?)',(kind,json.dumps(data)))
 
+def calendar_years(db):
+    return [r[0] for r in db.execute('select distinct year from target order by year')]
+
+def calendar_sessions(db, year=None):
+    where, bounds = ('', ()) if year is None else (
+        'where o.start>=? and o.start<?', (f'{year}-01-01', f'{year+1}-01-01'))
+    return rows(db, f"""select o.*,c.title,t.name trainer from open_seats o
+        join course c on c.id=o.course_id join trainer t on t.id=o.trainer_id
+        {where} order by o.start,o.id""", bounds)
+
+def calendar_series(db, snapshot):
+    """Monthly seat-hours at the attendance snapshot, across all scenario years."""
+    cutoff = date.fromisoformat(snapshot)
+    attendance = {row['month']: row for row in rows(db, """
+        select substr(s.start,1,7) month,
+          sum(case when a.status='present' and s.start<? then (unixepoch(s.end)-unixepoch(s.start))/3600.0 else 0 end) completed,
+          sum(case when a.status='booked' and s.start>=? then (unixepoch(s.end)-unixepoch(s.start))/3600.0 else 0 end) booked
+        from session s join attendance a on a.session_id=s.id group by month
+    """, (snapshot, snapshot))}
+    series = []
+    for year, hours in db.execute('select year,sum(hours) from target group by year order by year'):
+        first, end = date(year, 1, 1), date(year + 1, 1, 1)
+        starts = [date(year, month, 1) for month in range(1, 13)] + [end]
+        for start, next_start in zip(starts, starts[1:]):
+            month = start.isoformat()[:7]
+            observed = attendance.get(month, {})
+            series.append(dict(month=month, target=round(hours*(next_start-start).days/(end-first).days, 2),
+                               completed=observed.get('completed', 0) if start < cutoff else None,
+                               booked=observed.get('booked', 0)))
+    return series
+
 def tracking(db,cutoff):
-    year=date.fromisoformat(cutoff).year
+    review=date.fromisoformat(cutoff)
+    year=review.year
     start=date(year,1,1)
     end=date(year+1,1,1)
     targets=rows(db,'select t.*,d.name,d.shift_group,d.nationality,c.title from target t join driver d on d.id=t.driver_id join course c on c.id=t.course_id where year=? order by d.id,c.id',(year,))
     if not targets: raise ValueError('No targets for this year')
     history=defaultdict(list)
-    for r in rows(db,"""select a.*,s.course_id,date(s.start) day,(unixepoch(s.end)-unixepoch(s.start))/3600.0 hours from attendance a join session s on s.id=a.session_id where s.start>=? and s.start<? order by s.start""",(start.isoformat(),end.isoformat())):
+    recent=(review-timedelta(days=90)).isoformat()
+    for r in rows(db,"""select a.*,s.course_id,date(s.start) day,(unixepoch(s.end)-unixepoch(s.start))/3600.0 hours from attendance a join session s on s.id=a.session_id where s.start>=? and s.start<? order by s.start""",(min(start.isoformat(),recent),end.isoformat())):
         history[r['driver_id'],r['course_id']].append(r)
     dates=[date(year,m,1) for m in range(1,13)]+[end]
-    dates=sorted(set(dates+[date.fromisoformat(cutoff)]))
+    dates=sorted(set(dates+[review]))
     curves=[dict(day=d.isoformat(),target=0,actual=0 if d.isoformat()<=cutoff else None) for d in dates]
-    recent=(date.fromisoformat(cutoff)-timedelta(90)).isoformat()
     snapshot_row=db.execute("select value from setting where key='snapshot'").fetchone()
     snapshot=snapshot_row[0] if snapshot_row else '2026-11-26'
     for t in targets:
         hist=history[t['driver_id'],t['course_id']]
-        past=[r for r in hist if r['day']<cutoff and r['status']=='present']
+        past=[r for r in hist if start.isoformat()<=r['day']<cutoff and r['status']=='present']
         observed=[r for r in hist if recent<=r['day']<cutoff and r['status'] in ('present','absent','cancelled')]
         rate=(2+sum(r['status']=='present' for r in observed))/(3+len(observed))
         # At historical cutoffs later outcomes are hidden; the recorded roster approximates advance bookings.

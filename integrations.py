@@ -1,13 +1,16 @@
 import hashlib
 import json
 import os
+from uuid import uuid4
 from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request,urlopen
 
 def request(url,token,payload,method='POST'):
-    req=Request(url,data=json.dumps(payload).encode(),method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
-    with urlopen(req,timeout=35) as response:return json.load(response)
+    data = None if payload is None else json.dumps(payload).encode()
+    req=Request(url,data=data,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+    with urlopen(req,timeout=35) as response:
+        return None if response.status == 204 else json.load(response)
 
 def model(prompt):
     response=request('https://api.openai.com/v1/chat/completions',os.environ['OPENAI_API_KEY'],{
@@ -38,3 +41,80 @@ def publish(db):
         audit(db,'calendar_synced',dict(session=sid,revision=q['revision']))
         count+=1
     return count
+
+
+def trainee_calendar(driver_id):
+    """Look up the dedicated calendar on the server, using the authenticated driver ID."""
+    try:
+        calendars = json.loads(os.getenv('GOOGLE_TRAINEE_CALENDARS', '{}'))
+    except ValueError as err:
+        raise ValueError('GOOGLE_TRAINEE_CALENDARS must be a JSON object.') from err
+    if not isinstance(calendars, dict):
+        raise ValueError('GOOGLE_TRAINEE_CALENDARS must be a JSON object.')
+    admin_calendar = os.getenv('GOOGLE_SANDBOX_CALENDAR_ID', '').strip().lower()
+    normalized = {}
+    for driver, calendar in calendars.items():
+        if not isinstance(calendar, str):
+            raise ValueError('Every trainee calendar ID must be a string.')
+        calendar = calendar.strip()
+        if not calendar.lower().endswith('@group.calendar.google.com') or calendar.lower() == admin_calendar:
+            raise ValueError('Use separate secondary Google test calendars for trainees.')
+        normalized[driver] = calendar
+    if len(set(value.lower() for value in normalized.values())) != len(normalized):
+        raise ValueError('Each trainee needs a different Google test calendar.')
+    return normalized.get(str(driver_id))
+
+
+def publish_trainee(db, driver_id, snapshot):
+    calendar = trainee_calendar(driver_id)
+    token = os.getenv('GOOGLE_ACCESS_TOKEN')
+    if not calendar or not token:
+        raise ValueError('Your Google sandbox calendar has not been configured.')
+    url = 'https://www.googleapis.com/calendar/v3/calendars/' + quote(calendar, safe='') + '/events'
+    scope = (driver_id, calendar)
+    added = removed = 0
+
+    # Reserve IDs before talking to Google so an interrupted response can be retried.
+    with db:
+        db.execute('begin immediate')
+        for row in db.execute("""select s.id from attendance a join session s on s.id=a.session_id
+                where a.driver_id=? and a.status='booked' and s.start>=?""", (driver_id, snapshot)):
+            db.execute("""insert or ignore into trainee_calendar_event
+                (driver_id,calendar_id,session_id,event_id) values(?,?,?,?)""", (*scope, row['id'], uuid4().hex))
+
+    with db:
+        db.execute('begin immediate')
+        events = db.execute("""select e.*,s.start,s.end,c.title,a.status
+            from trainee_calendar_event e join session s on s.id=e.session_id
+            join course c on c.id=s.course_id
+            left join attendance a on a.session_id=s.id and a.driver_id=e.driver_id
+            where e.driver_id=? and e.calendar_id=? and s.start>=? order by s.start,s.id""",
+            (*scope, snapshot)).fetchall()
+        for event in events:
+            link = url + '/' + event['event_id']
+            key = (*scope, event['session_id'])
+            if event['status'] != 'booked':
+                try:
+                    request(link, token, None, 'DELETE')
+                except HTTPError as err:
+                    if err.code not in (404, 410):
+                        raise
+                db.execute("""delete from trainee_calendar_event
+                    where driver_id=? and calendar_id=? and session_id=?""", key)
+                removed += 1
+            elif not event['published']:
+                payload = dict(
+                    summary=event['title'], description='Synthetic driver training booking.',
+                    start=dict(dateTime=event['start'].replace(' ', 'T') + '+04:00'),
+                    end=dict(dateTime=event['end'].replace(' ', 'T') + '+04:00'),
+                )
+                try:
+                    request(url, token, dict(payload, id=event['event_id']))
+                except HTTPError as err:
+                    if err.code != 409:
+                        raise
+                    request(link, token, payload, 'PATCH')
+                db.execute("""update trainee_calendar_event set published=1
+                    where driver_id=? and calendar_id=? and session_id=?""", key)
+                added += 1
+    return dict(added=added, removed=removed)

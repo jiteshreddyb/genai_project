@@ -1,1 +1,216 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Driver Training | Workspace preview</title><style>body{max-width:900px;margin:12vh auto;background:#eff3ec;color:#153d30;font:18px system-ui;padding:24px}h1{font:clamp(40px,7vw,74px) Georgia;margin:0}a{display:block;background:white;border:1px solid #bdcdbf;border-radius:10px;padding:20px;margin:12px 0;color:inherit;text-decoration:none}small{display:block;color:#4f6357;margin-top:5px}</style><h1>Driver training</h1><p>Explore a synthetic two-year schedule. Pick a workspace to enter the demo.</p><a href="/demo/admin">Administrator<small>Generate rosters, forecast shortfalls and sample redistribution plans.</small></a><a href="/demo/trainer">Trainer<small>View classes and assigned trainees for Trainer 1.</small></a><a href="/demo/trainee">Trainee<small>View attendance, bookings and course progress for Driver 01.</small></a><p>Preview changes are temporary. Calendar publishing is available in the configured local application.</p></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Login | Driver Training Optimiser</title>
+<link rel="stylesheet" href="/theme.css">
+<style>
+  body { display: grid; grid-template-rows: auto 1fr; }
+  a, button, .choice { -webkit-tap-highlight-color: transparent; }
+  header { padding: clamp(16px, 4vw, 32px); }
+  main { display: grid; place-items: center; padding: 0 18px clamp(24px, 7vh, 72px); }
+  .card {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    width: min(100%, 400px);
+    padding: 32px clamp(20px, 5vw, 40px) 36px;
+  }
+  .brand { text-align: center; margin: 0 0 5px; }
+  h1 { text-align: center; font-size: clamp(1.3rem, 5vw, 1.6rem); line-height: 1.2; margin: 0 0 22px; }
+  fieldset { border: 0; padding: 0; margin: 0 0 24px; min-width: 0; }
+  legend { width: 100%; text-align: center; font-weight: 650; font-size: .875rem; margin-bottom: 10px; }
+  .choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .choice { position: relative; cursor: pointer; }
+  .choice input { position: absolute; width: 1px; height: 1px; padding: 0; clip-path: inset(50%); overflow: hidden; }
+  .tile {
+    min-height: 113px;
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 8px;
+    padding: 9px 6px;
+    background: var(--tile);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    font-size: .875rem;
+    font-weight: 650;
+  }
+  .choice:hover .tile { background: var(--tile-hover); }
+  .choice input:checked + .tile { border-color: var(--tile-border-active); background: var(--tile-active); box-shadow: inset 0 0 0 1px var(--tile-border-active); }
+  .choice input:checked + .tile::after {
+    content: "✓";
+    position: absolute;
+    inset: auto 8px 8px auto;
+    display: grid;
+    place-items: center;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: var(--blue);
+    color: var(--on-accent);
+    font-size: .66rem;
+  }
+  .choice input:focus-visible + .tile { outline: 3px solid var(--blue); outline-offset: 3px; }
+  .art {
+    width: 54px;
+    height: 54px;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(140deg, #e4f5ff, #d2eaf7);
+    color: #276c91;
+    border-radius: 50%;
+  }
+  .wheel {
+    position: relative;
+    width: 31px;
+    height: 31px;
+    border: 4px solid currentColor;
+    border-radius: 50%;
+    background: linear-gradient(currentColor, currentColor) center 62% / 100% 3px no-repeat,
+                linear-gradient(currentColor, currentColor) center bottom / 3px 43% no-repeat;
+  }
+  .wheel::after { content: ""; position: absolute; left: 50%; top: 60%; translate: -50% -50%; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .clipboard {
+    position: relative;
+    width: 24px;
+    height: 29px;
+    border: 2px solid currentColor;
+    border-radius: 4px;
+    background: #f8fcff repeating-linear-gradient(#5393b3 0 2px, transparent 2px 6px) center 9px / 11px 14px no-repeat;
+  }
+  .clipboard::before { content: ""; position: absolute; top: -5px; left: 4px; right: 4px; height: 6px; border-radius: 3px; background: currentColor; }
+  .lock { position: relative; width: 13px; height: 10px; margin-top: 5px; border: 1.6px solid currentColor; border-radius: 2px; }
+  .lock::before { content: ""; position: absolute; inset: -7px 2px auto; height: 6px; border: 1.6px solid currentColor; border-bottom: 0; border-radius: 5px 5px 0 0; }
+  .field { display: grid; gap: 5px; margin-bottom: 13px; font-size: .875rem; font-weight: 650; }
+  .field input { width: 100%; font-weight: 450; }
+  .action { display: flex; justify-content: flex-end; margin-top: 16px; }
+  button:disabled { cursor: wait; }
+  .message { margin: 0 0 16px; color: var(--muted); font-size: .875rem; }
+  .error { margin: 12px 0 0; color: var(--error); font-size: .875rem; }
+  .skyline {
+    position: absolute;
+    z-index: -1;
+    inset: auto 0 0;
+    height: 108px;
+    opacity: .55;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-around;
+    pointer-events: none;
+    mask-image: linear-gradient(transparent, #000);
+  }
+  .skyline span {
+    width: 11%;
+    height: var(--height);
+    border-radius: 3px 3px 0 0;
+    background: repeating-linear-gradient(90deg, transparent 0 5px, #f8fcff 5px 8px) center / 72% 100% no-repeat,
+                linear-gradient(#e1eff5, #f2f8fc);
+  }
+  @media (max-width: 380px) {
+    .choices { gap: 8px; }
+    .choice input:checked + .tile::after { inset: 6px 6px auto auto; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <a id="admin-link" class="outline-button" href="/?role=admin">
+    <span class="lock" aria-hidden="true"></span>
+    <span>Login as admin</span>
+  </a>
+</header>
+<main>
+  <div class="card">
+    <p class="brand">Driver Training Optimiser</p>
+    <h1 id="heading">Login</h1>
+    <form id="login" action="/auth/password" method="post">
+      <fieldset id="roles">
+        <legend>Choose account type</legend>
+        <div class="choices">
+          <label class="choice">
+            <input type="radio" name="role" value="trainer" checked>
+            <span class="tile"><span class="art" aria-hidden="true"><span class="clipboard"></span></span>Trainer</span>
+          </label>
+          <label class="choice">
+            <input type="radio" name="role" value="trainee">
+            <span class="tile"><span class="art" aria-hidden="true"><span class="wheel"></span></span>Trainee</span>
+          </label>
+        </div>
+      </fieldset>
+      <p id="preview-note" class="message" hidden>Explore a demo workspace with synthetic training data.</p>
+      <div id="credentials">
+        <label class="field" for="username">Username
+          <input id="username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+        </label>
+        <label class="field" for="password">Password
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+        </label>
+      </div>
+      <p class="error" id="error" role="alert" hidden></p>
+      <div class="action"><button id="submit" type="submit">Login</button></div>
+    </form>
+    <div class="skyline" aria-hidden="true">
+      <span style="--height:43%"></span><span style="--height:72%"></span><span style="--height:31%"></span>
+      <span style="--height:56%"></span><span style="--height:38%"></span><span style="--height:84%"></span>
+      <span style="--height:49%"></span><span style="--height:65%"></span>
+    </div>
+  </div>
+</main>
+<script>
+  const form = document.getElementById('login');
+  const adminLink = document.getElementById('admin-link');
+  const username = document.getElementById('username');
+  const password = document.getElementById('password');
+  const submit = document.getElementById('submit');
+  const error = document.getElementById('error');
+  const preview = document.body.hasAttribute('data-preview');
+  const admin = !preview && new URLSearchParams(location.search).get('role') === 'admin';
+
+  if (preview) {
+    adminLink.href = '/demo/admin';
+    document.getElementById('credentials').hidden = true;
+    document.getElementById('preview-note').hidden = false;
+    username.disabled = true;
+    password.disabled = true;
+    submit.textContent = 'Open demo';
+  } else if (admin) {
+    adminLink.href = '/';
+    adminLink.lastElementChild.textContent = 'Back to login';
+    document.getElementById('heading').textContent = 'Admin login';
+    document.getElementById('roles').hidden = true;
+  }
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const role = admin ? 'admin' : form.elements.role.value;
+    if (preview) {
+      location.assign('/demo/' + role);
+      return;
+    }
+
+    error.hidden = true;
+    submit.disabled = true;
+    try {
+      const response = await fetch(form.action, {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({username: username.value, password: password.value, role}),
+      });
+      if (response.ok) {
+        location.assign('/');
+        return;
+      }
+      const result = await response.json();
+      error.textContent = result.error;
+    } catch {
+      error.textContent = 'Could not sign in. Try again.';
+    } finally {
+      submit.disabled = false;
+    }
+    error.hidden = false;
+  });
+</script>
+</body>
+</html>

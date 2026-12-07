@@ -22,7 +22,7 @@ python3 app.py --db scenario.sqlite --snapshot 2026-11-26
 python3 attendance_stream.py --db scenario.sqlite > attendance.ndjson
 ```
 
-Use a fresh filename for each scenario. The seed drives annual targets, driver attendance propensities, cohort assignments, booking gaps, attendance outcomes and nationality assignments. The generator preserves the weekday shift template, overnight boundaries and trainer availability. It includes training at each year's endpoints. The stream emits observed attendance in time order, with session end used as the synthetic observation timestamp. The packaged database is the original project scenario. New seeds generate independent scenarios.
+Use a fresh filename for each scenario. The seed drives annual targets, driver attendance propensities, cohort assignments, booking gaps, attendance outcomes and nationality assignments. The generator preserves the weekday shift template, overnight boundaries and trainer availability. It anchors training to each year's first and last weekdays. Generation checks capacity, trainer windows, double bookings and the two-hour buffer around driver shifts before saving. The stream emits observed attendance in time order, with session end used as the synthetic observation timestamp. The packaged database is the original project scenario. New seeds generate independent scenarios.
 
 ## Planner and Google configuration
 
@@ -30,9 +30,30 @@ With no credentials, the offline sampler exercises the same constraints, scoring
 
 For live calendar writes, create a dedicated test calendar in Google Calendar, enable Google Calendar API in your Google Cloud project, and obtain an OAuth access token with calendar.events scope for an account with write access to that calendar. Set GOOGLE_ACCESS_TOKEN and GOOGLE_SANDBOX_CALENDAR_ID before starting the app. The calendar ID is available in Settings → Integrate calendar. Times use Dubai UTC+04:00. Refresh an expired token externally and restart. Events contain synthetic rosters. SQLite commits approved changes and their pending event revisions together. Stable per-session event IDs permit retries after an interrupted sync. The adapter inserts or updates the source and destination events. Pending changes survive failures.
 
+### Trainee Google Calendar sandbox
+
+Create a separate secondary Google test calendar for each trainee you want to demo. Find the ID in **Settings → Integrate calendar**. The account represented by `GOOGLE_ACCESS_TOKEN` needs write access to each assigned calendar. Share each calendar only with its intended trainee if they need to see the events in Google Calendar.
+
+```sh
+export GOOGLE_TRAINEE_CALENDARS='{"1":"REPLACE_WITH_FIRST_ID@group.calendar.google.com","2":"REPLACE_WITH_SECOND_ID@group.calendar.google.com"}'
+python app.py
+```
+
+The keys are SQLite driver IDs. Run `sqlite3 dual_vae_scenario.sqlite 'SELECT id, name FROM driver ORDER BY id;'` to look them up. Sign in as the corresponding trainee and choose **Sync my bookings**. The app publishes that trainee’s booked sessions from the attendance snapshot onward. Run sync again after an approved schedule change to remove cancelled bookings and publish their replacements. Synced events include the course and Dubai session times. Existing sign-in uses the project account, and the server handles Google authorization. Keep each sandbox calendar assigned to the same trainee for the life of the demo. If you change an assignment, remove the old events from the previous sandbox calendar.
+
 ## Tracking and constraints
 
+Open **Training calendar** to browse the saved schedule by month or year. Select a day to see sessions, trainers and available seats. From the attendance snapshot onward, **Review in planner** sets that day as the redistribution review date. Trainers see their assigned classes, and trainees see their own sessions and attendance.
+
+**Tracking Engine** shows monthly completed hours, scheduled hours and target pace across the full scenario. Completed hours stop at the attendance snapshot. Annual targets reset in January, while the rolling 90-day attendance estimate can use observations from the previous year.
+
 The selected review date is the beginning of the day. Actual hours come from earlier present records. The target curve accrues linearly across the year. For each driver-course pair, the forecast weights remaining booked hours by attendance probability from the previous 90 days: (present outcomes + 2) / (observed outcomes + 3). Predicted year-end hours equal actual hours plus expected future hours. A positive difference between target and forecast triggers risk. This is an interpretable synthetic baseline. Historical views approximate bookings using the recorded roster because booking creation timestamps are unavailable. Later review dates do not simulate additional observed attendance.
+
+### Forecast messages
+
+In **Tracking Engine**, select a driver and click **Draft trainee forecast message** to summarize all their courses for the review date. Trainees can choose **Generate forecast message** to see their own outlook at the attendance snapshot. After **Compare forecasts**, admins can choose **Draft team forecast message** for the four-week Moirai comparison.
+
+Set `OPENAI_API_KEY` in the local app environment to enable LLM-assisted drafts. The model chooses wording from approved options using forecast evidence. The app inserts the computed hours and attendance ranges itself. Each response displays its source and falls back to a template when the key is missing or the provider fails. Drafts appear in the app for review.
 
 Candidates can book a spare seat, shift an existing booking into a less occupied class, or create a two-hour session in a qualified trainer's unused window. On first launch the application adds synthetic Wednesday reserve availability. Every trial uses a rollback savepoint. Validators resolve database IDs and enforce year, course, capacity, trainer availability, trainer and driver overlap constraints, and a two-hour buffer around driver shifts. A move must reduce the occupancy difference. One driver can receive at most one change per candidate. Approval revalidates the plan inside a SQLite write transaction.
 
@@ -69,28 +90,41 @@ The reference generator shuffles five equally represented nationalities across a
 
 ## Local VAE generation lab
 
-Install NumPy, run python3 app.py, and open http://127.0.0.1:8765. The default dual_vae_scenario.sqlite contains the seed-42 roster and session schedule. The VAE generation lab runs both saved decoders locally on each seed request. It shows all 40 drivers and all 48 monthly course blocks. Each block has four two-hour sessions. Alternative previews leave the planning database intact. To use a preview for planning, run python3 simulate.py preview.sqlite --seed YOUR_SEED and launch python3 app.py --db preview.sqlite.
+Install NumPy, run python3 app.py, and open http://127.0.0.1:8765. The default dual_vae_scenario.sqlite contains the seed-42 roster and session schedule. The VAE generation lab runs both saved decoders locally on each seed request. It shows all 40 drivers and all 48 monthly course blocks. Each block has four two-hour sessions with 12 seats per trainer. Browse the generated session calendar to compare seeds. Alternative previews leave the planning database intact. To use a preview for planning, run python3 simulate.py preview.sqlite --seed YOUR_SEED and launch python3 app.py --db preview.sqlite.
 
-Run python3 calendar_vae.py to retrain the calendar VAE. It learns from 80 synthetic years, selects weights on 10 validation years and compares its raw samples against 10 held-out years. The model samples the week within a two-week period and a weekday. Each month's first period is reserved for Defensive driving and its second for Hazard response. Trainer allocation and times follow scheduling rules. January 1 and December 31 are fixed endpoints. The lab shows both sampled and final dates.
+Run python3 calendar_vae.py to retrain the calendar VAE. It learns from 80 synthetic years, selects weights on 10 validation years and compares its raw samples against 10 held-out years. The model samples the week within a two-week period and a weekday. Each month's first period is reserved for Defensive driving and its second for Hazard response. Trainer allocation and times follow scheduling rules. The first and last blocks use the first and last weekdays of each year. The lab shows both sampled and final dates.
 
-## Google sign-in and role setup
+## Local sign-in
 
-Create a Google OAuth web application client. Register the exact redirect URI
-`http://127.0.0.1:8765/auth/callback` (adjust the port if launching on another port).
-Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in the server environment, then run
-`python3 app.py`. Each user signs in at http://127.0.0.1:8765/.
-First-time users see their Google subject ID. The project owner verifies the person's identity and assigns that subject to the appropriate role from the project folder:
-
-```sh
-python3 auth.py ADMIN_GOOGLE_SUBJECT admin
-python3 auth.py TRAINER_GOOGLE_SUBJECT trainer 1
-python3 auth.py TRAINEE_GOOGLE_SUBJECT trainee 1
-```
-
-Replace placeholders with each account's actual subject. The trainer number is a trainer table ID; the trainee number is a driver table ID. For a custom database use the same --db path with auth.py and app.py. Sign in again after assignment. Reassigning an account invalidates its sessions.
+Run `python3 app.py` and sign in at http://127.0.0.1:8765/ with a local username and password.
+Select **Login as admin** in the top-left corner and use the local demo credentials `admin / admin`.
+Trainer and trainee accounts use the corresponding account type on the login page. On startup, new trainer and trainee credentials
+are exported to a local `.logins.csv` file next to the selected database. Keep this file private.
 
 Admins access all four dashboard tabs, approve plans and manage calendar sync. Trainers have a read-only teaching calendar with their own session rosters. Trainees see their own bookings, attendance and annual progress. Calendar publishing still uses the dedicated sandbox credentials described above. Login credentials are separate. The server is intended for loopback HTTP and uses eight-hour server-side sessions.
 
+## Moirai 2.0 attendance forecasting
+
+In the local admin dashboard, open **Tracking Engine → Moirai 2.0 attendance forecast**. Set a review date on or before the attendance snapshot, then select **Compare forecasts**. The comparison covers four consecutive seven-day periods from that date. Moirai sees 16 weeks of pooled attendance history. Weeks without observations are masked. The table shows P10, P50, and P90 attendance rates and projects training hours by multiplying upcoming booked hours by the P50 rate. The planner keeps using its existing driver-course baseline.
+
+Use a separate Python 3.11 environment because Uni2TS pins older NumPy and PyTorch versions. The first forecast or fine-tuning run downloads the public Salesforce checkpoint. These commands assume the bundled SQLite scenario exists. To recreate it, follow the generation command at the top of this README using the regular app environment.
+
+```sh
+python3.11 -m venv .venv-moirai
+. .venv-moirai/bin/activate
+python -m pip install -r requirements-moirai.txt
+python app.py
+```
+
+For a fine-tuned run, stop the local app and train the pretrained output head. The transformer stays frozen. Training uses quantile pinball loss and selects the best checkpoint using chronological validation. The command reports attendance-rate MAE and completed-hours MAE on the held-out interval for the pooled rolling baseline, zero-shot Moirai, and the fine-tuned head.
+
+```sh
+python train_moirai.py --db dual_vae_scenario.sqlite --snapshot 2026-11-26
+MOIRAI_HEAD=moirai_checkpoints/attendance.safetensors python app.py
+```
+
+Checkpoints are saved locally. When a selected review predates the training and validation cutoff recorded in the checkpoint, the app uses zero-shot forecasts to avoid leaking later observations. This is a small synthetic-data experiment. The Vercel demo uses the existing baseline. The [checkpoint model card](https://huggingface.co/Salesforce/moirai-2.0-R-small) lists the weights under CC BY-NC 4.0.
+
 ## Hosted synthetic preview
 
-Open https://driver-training-optimiser.vercel.app and choose a role. The hosted preview generates a fresh seed-42 SQLite scenario in temporary function storage. Changes can reset when Vercel moves requests between instances. Role selection applies only to demo data. The local application's Google sign-in and live calendar integration remain separate.
+Open https://driver-training-optimiser.vercel.app and choose a role. The hosted preview generates a fresh seed-42 SQLite scenario in temporary function storage. Changes can reset when Vercel moves requests between instances. Role selection applies only to demo data. Use the local app for password sign-in, calendar sync, and forecast drafts.

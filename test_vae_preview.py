@@ -1,6 +1,8 @@
 import unittest
 import tempfile
+from datetime import date
 from pathlib import Path
+from calendar_vae import blocks
 from simulate import generate,SNAPSHOT
 from app import Handler,ROOT
 from engine import connect
@@ -22,10 +24,17 @@ class Preview(unittest.TestCase):
         try:
             self.assertEqual([(d['id'],d['shift'],d['nationality']) for d in data['drivers']],
                              [tuple(r) for r in db.execute('select id,shift_group,nationality from driver order by id')])
-            self.assertEqual([(b['date'],b['course'],4) for b in data['blocks']],
-                             [tuple(r) for r in db.execute('select date(start),course_id,count(*) from session group by 1,2 order by 1')])
+            self.assertEqual(len(data['sessions']),192)
+            self.assertEqual([(s['trainer_id'],s['course_id'],s['start'],s['end'],s['capacity']) for s in data['sessions']],
+                             [tuple(r) for r in db.execute('select trainer_id,course_id,start,end,capacity from session order by start,trainer_id')])
         finally:db.close()
         other=self.preview(43)[1]
         self.assertNotEqual(data['drivers'],other['drivers'])
         self.assertNotEqual(data['blocks'],other['blocks'])
         self.assertEqual(self.preview(-1)[0],400)
+
+    def test_weekend_boundaries_move_to_weekdays(self):
+        dates=[date.fromisoformat(block['date']) for block in blocks(2022,42)]
+        self.assertEqual(len(set(dates)),24)
+        self.assertEqual((dates[0],dates[-1]),(date(2022,1,3),date(2022,12,30)))
+        self.assertTrue(all(day.weekday()<5 for day in dates))

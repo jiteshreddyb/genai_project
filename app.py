@@ -1,6 +1,7 @@
 import auth
 from contextlib import closing
 import argparse
+from datetime import date
 import json
 import os
 import logins
@@ -8,11 +9,13 @@ import time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
-from engine import connect,init,tracking,rows,audit
+from engine import calendar_series,calendar_sessions,calendar_years,connect,init,tracking,rows,audit
 from planner import propose,accept
-from integrations import publish
+from integrations import publish, publish_trainee, trainee_calendar
 
 ROOT=Path(__file__).resolve().parent
+STATIC_ASSETS={'/theme.css':'text/css', '/training-calendar.js':'text/javascript'}
+
 class Handler(BaseHTTPRequestHandler):
     def password_login(self):
         try:
@@ -20,10 +23,12 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<size<=1024:raise ValueError
             body=json.loads(self.rfile.read(size))
             username,password=str(body.get('username','')),str(body.get('password',''))
+            role=body.get('role')
+            if role is not None and role not in ('admin','trainer','trainee'):raise ValueError
         except (ValueError,AttributeError):
             return self.send(400,{'error':'Invalid request'})
         with closing(connect(self.server.db_path)) as db:
-            token=logins.login(db,username,password)
+            token=logins.login(db,username,password,role=role)
         if not token:
             time.sleep(.5)
             return self.send(401,{'error':'Incorrect username or password'})
@@ -53,23 +58,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url=urlsplit(self.path)
-        callback=f'http://127.0.0.1:{self.server.server_port}/auth/callback'
-        if url.path in ('/auth/login','/auth/callback'):
-            with closing(connect(self.server.db_path)) as db:
-                try:
-                    if url.path=='/auth/login':
-                        if self.headers.get('Host')!=f'127.0.0.1:{self.server.server_port}':
-                            self.send_response(303);self.send_header('Location',callback.replace('/callback','/login'));self.end_headers();return
-                        state,target=auth.begin(db,callback)
-                        return self.redirect(target,'training_state',state,600)
-                    token,subject=auth.finish(db,callback,self.headers,parse_qs(url.query))
-                    if not token:return self.send(403,{'message':'Ask the project administrator to assign your role using this Google subject ID.', 'subject':subject})
-                    return self.redirect('/','training_session',token,28800)
-                except ValueError as err:return self.send(400,{'error':str(err)})
-                except (OSError,KeyError):return self.send(502,{'error':'Google sign-in could not be completed.'})
+        if url.path in STATIC_ASSETS:
+            return self.send(200,(ROOT/url.path[1:]).read_bytes(),STATIC_ASSETS[url.path]+'; charset=utf-8')
         user=self.identity()
         if url.path=='/':
-            page='dashboard.html' if user and user['role']=='admin' else 'portal.html'
+            page='index.html' if not user else ('dashboard.html' if user['role']=='admin' else 'portal.html')
             return self.send(200,(ROOT/page).read_bytes(),'text/html; charset=utf-8')
         if not user:return self.send(401,{'error':'Sign in required'})
         if url.path=='/api/me':return self.send(200,{'role':user['role']})
@@ -80,14 +73,25 @@ class Handler(BaseHTTPRequestHandler):
                 table='trainer' if trainer else 'driver'
                 name=db.execute(f'select name from {table} where id=?',(entity,)).fetchone()[0]
                 if trainer:
-                    sessions=rows(db,"""select s.start,c.title,coalesce(group_concat(d.name,', '),'') roster from session s join course c on c.id=s.course_id
+                    sessions=rows(db,"""select s.id,s.start,s.end,s.capacity,c.title,coalesce(group_concat(d.name,', '),'') roster from session s join course c on c.id=s.course_id
                        left join attendance a on a.session_id=s.id and a.status!='cancelled' left join driver d on d.id=a.driver_id
                        where s.trainer_id=? group by s.id order by s.start""",(entity,))
                     progress=[]
                 else:
-                    sessions=rows(db,"select s.start,c.title,a.status from attendance a join session s on s.id=a.session_id join course c on c.id=s.course_id where driver_id=? order by s.start",(entity,))
+                    sessions=rows(db,"select s.id,s.start,s.end,c.title,a.status from attendance a join session s on s.id=a.session_id join course c on c.id=s.course_id where driver_id=? order by s.start",(entity,))
                     progress=rows(db,'select p.*,c.title from progress p join course c on c.id=p.course_id where p.driver_id=? order by year,c.title',(entity,))
-                return self.send(200,dict(name=name,sessions=sessions,progress=progress,snapshot=self.server.snapshot))
+                google_sandbox = None
+                if not trainer and not getattr(self.server, 'preview', False):
+                    try:
+                        calendar = trainee_calendar(entity)
+                        ready = bool(calendar and os.getenv('GOOGLE_ACCESS_TOKEN'))
+                        message = ('Sync your booked sessions to your assigned test calendar.' if ready else
+                                   'Ask the project administrator to assign a Google test calendar and configure Calendar access.')
+                    except ValueError as err:
+                        ready, message = False, str(err)
+                    google_sandbox = dict(ready=ready, message=message)
+                return self.send(200,dict(name=name,sessions=sessions,progress=progress,
+                    years=calendar_years(db),snapshot=self.server.snapshot,google_sandbox=google_sandbox))
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})
         return self.admin_get()
 
@@ -97,27 +101,107 @@ class Handler(BaseHTTPRequestHandler):
         if url.path=='/api/vae':
             try:
                 from roster_vae import roster,reference,encode,SHIFTS,NATIONS
-                from calendar_vae import blocks,reference_calendar,WEEKDAYS
+                from calendar_vae import blocks,reference_calendar,session_slots,COURSES,WEEKDAYS
                 seed=int(parse_qs(url.query).get('seed',['42'])[0])
                 if not 0<=seed<=4294967295:raise ValueError('Choose a seed from 0 to 4294967295')
                 dr,cal=[],[]
                 drivers=[dict(id=i,shift=s,nationality=n) for i,(s,n) in enumerate(roster(seed,dr),1)]
-                return self.send(200,dict(seed=seed,drivers=drivers,blocks=blocks(2026,seed,cal)+blocks(2027,seed,cal),
+                years=[2026,2027]
+                dates=[block for year in years for block in blocks(year,seed,cal)]
+                sessions=[dict(slot,title=COURSES[slot['course_id']-1],trainer=f"Trainer {slot['trainer_id']}")
+                          for block in dates for slot in session_slots(block,range(1,5))]
+                return self.send(200,dict(seed=seed,years=years,drivers=drivers,blocks=dates,sessions=sessions,
                     io=dict(driver=dict(labels=[SHIFTS,NATIONS],training=encode(reference(0)[:1])[0].tolist(),samples=dr),
                             calendar=dict(labels=[['Week 1','Week 2'],WEEKDAYS],training=encode(reference_calendar(0)[:1])[0].tolist(),samples=cal)),
                     evaluation={name:json.loads((ROOT/(name+'_evaluation.json')).read_text()) for name in ('calendar','roster')}))
             except (ValueError,ImportError,OSError) as err:return self.send(400,{'error':str(err)})
         db=connect(self.server.db_path)
         try:
+            if url.path=='/api/moirai':
+                from moirai_forecast import compare
+                try:
+                    snapshot=date.fromisoformat(self.server.snapshot)
+                    review=date.fromisoformat(parse_qs(url.query).get('date',[self.server.snapshot])[0])
+                    with db:
+                        db.execute('begin')
+                        return self.send(200,compare(db,review,snapshot))
+                except ValueError as err:
+                    return self.send(400,{'error':str(err)})
+                except (RuntimeError,OSError,ImportError) as err:
+                    return self.send(503,{'error':str(err)})
+            if url.path=='/api/calendar':
+                with db:
+                    db.execute('begin')
+                    return self.send(200,dict(years=calendar_years(db),sessions=calendar_sessions(db),
+                        series=calendar_series(db,self.server.snapshot),snapshot=self.server.snapshot))
             if url.path!='/api/state':return self.send(404,{'error':'Unknown route'})
             cutoff=parse_qs(url.query).get('date',[self.server.snapshot])[0]
             targets,curve=tracking(db,cutoff)
             self.send(200,dict(targets=targets,curve=curve,date=cutoff,snapshot=self.server.snapshot,mode='OpenAI' if os.getenv('OPENAI_API_KEY') else 'Offline sampler',
                 audit=rows(db,'select * from decision order by id desc limit 60'),pending=db.execute('select count(*) from calendar_queue where revision>synced').fetchone()[0],
-                sessions=rows(db,"select o.*,c.title,t.name trainer from open_seats o join course c on c.id=o.course_id join trainer t on t.id=o.trainer_id where substr(start,1,4)=? order by start,id",(cutoff[:4],)),
+                sessions=calendar_sessions(db,int(cutoff[:4])),
                 plans=rows(db,"select * from plan where cutoff=? and state='offered' order by score desc limit 12",(cutoff,))))
         except ValueError as err:self.send(400,{'error':str(err)})
         finally:db.close()
+    def forecast_or_trainee_action(self, user):
+        route = self.path
+        role = user['role']
+        allowed = {
+            '/api/trainee/calendar-sync': ('trainee',),
+            '/api/forecast-message': ('admin', 'trainee'),
+            '/api/moirai-message': ('admin',),
+        }
+        if role not in allowed[route]:
+            return self.send(403, {'error': 'This action is unavailable for your role.'})
+        try:
+            size = int(self.headers.get('Content-Length', '0'))
+            if not 0 < size <= 4096:
+                raise ValueError('Invalid request size.')
+            body = json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):
+                raise ValueError('Enter a JSON object.')
+            with closing(connect(self.server.db_path)) as db:
+                if route == '/api/trainee/calendar-sync':
+                    if body:
+                        raise ValueError('Calendar sync uses your signed-in trainee account.')
+                    return self.send(200, publish_trainee(db, user['entity'], self.server.snapshot))
+                if role == 'trainee':
+                    if body:
+                        raise ValueError('Your forecast uses your account and the attendance snapshot.')
+                    driver, review = user['entity'], self.server.snapshot
+                else:
+                    review = body.get('date', self.server.snapshot)
+                    if not isinstance(review, str):
+                        raise ValueError('Choose a review date.')
+                    driver = body.get('driver')
+                review = date.fromisoformat(review)
+                if route == '/api/moirai-message':
+                    from moirai_forecast import compare
+                    with db:
+                        db.execute('begin')
+                        evidence = compare(db, review, date.fromisoformat(self.server.snapshot))
+                else:
+                    if type(driver) is not int:
+                        raise ValueError('Select a trainee.')
+                    with db:
+                        db.execute('begin')
+                        targets, _ = tracking(db, review.isoformat())
+                    evidence = [row for row in targets if row['driver_id'] == driver]
+            from forecast_messages import moirai_message, trainee_message
+            result = moirai_message(evidence) if route == '/api/moirai-message' else trainee_message(evidence, review.isoformat())
+            return self.send(200, result)
+        except ValueError as err:
+            return self.send(400, {'error': str(err)})
+        except OSError as err:
+            if route == '/api/trainee/calendar-sync':
+                status = getattr(err, 'code', None)
+                message = ('Google Calendar refused access. Check the access token and the assigned calendar’s write permissions.'
+                           if status in (401, 403, 404) else 'Google Calendar sync failed. Try again.')
+                return self.send(502, {'error': message})
+            return self.send(503, {'error': str(err)})
+        except (RuntimeError, ImportError) as err:
+            return self.send(503, {'error': str(err)})
+
     def do_POST(self):
         if self.headers.get('Content-Type')!='application/json' or self.headers.get('Origin') not in (None,f'http://127.0.0.1:{self.server.server_port}',f'http://localhost:{self.server.server_port}'):
             return self.send(403,{'error':'Local JSON requests only'})
@@ -128,6 +212,8 @@ class Handler(BaseHTTPRequestHandler):
             with closing(connect(self.server.db_path)) as db, db:
                 db.execute('delete from login_session where key=?',(auth.digest(auth.cookie(self.headers,'training_session')),))
             return self.redirect('/','training_session','',0)
+        if self.path in ('/api/trainee/calendar-sync', '/api/forecast-message', '/api/moirai-message'):
+            return self.forecast_or_trainee_action(user)
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})
         db=connect(self.server.db_path)
         try:

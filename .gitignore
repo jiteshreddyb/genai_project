@@ -14,3 +14,8 @@ __pycache__/
 .pytest_cache/
 .venv/
 .DS_Store
+
+*.logins.csv
+moirai_checkpoints/
+*.safetensors
+.venv-moirai/

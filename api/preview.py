@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from flask import Flask, request, redirect, make_response
+from flask import Flask, request, redirect, make_response, send_file
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 import app as local_app
@@ -23,7 +23,8 @@ app=Flask(__name__)
 @app.route('/<path:path>',methods=['GET','POST'])
 def dispatch(path):
     path=request.path
-    if path=='/':return (ROOT/'index.html').read_text()
+    if path in local_app.STATIC_ASSETS:return send_file(ROOT/path[1:],mimetype=local_app.STATIC_ASSETS[path])
+    if path=='/':return (ROOT/'index.html').read_text().replace('<body>', '<body data-preview>', 1)
     if path.startswith('/demo/'):
         role=path[6:]
         if role not in ('trainer','trainee','admin'):return 'Unknown workspace',404
@@ -35,8 +36,12 @@ def dispatch(path):
     if role not in ('admin','trainer','trainee'):return redirect('/') if path=='/workspace' else ({'error':'Choose a preview role'},401)
     if path=='/workspace':
         page=(ROOT/('dashboard.html' if role=='admin' else 'portal.html')).read_text()
-        return page.replace('<main>','<main><a href="/">Switch preview role</a>')
-    if path not in ('/api/me','/api/workspace','/api/state','/api/vae','/api/plan','/api/accept','/api/sync'):return 'Unknown route',404
+        return page.replace('<body class="workspace">','<body class="workspace" data-preview>',1).replace(
+            '<!-- preview-controls -->','<a class="outline-button" href="/">Switch preview role</a>',1)
+    if path=='/api/moirai':return {'error':'Moirai runs in the local research app.'},403
+    if path in ('/api/trainee/calendar-sync','/api/forecast-message','/api/moirai-message'):
+        return {'error':'Calendar sync and forecast drafts run in the local app.'},403
+    if path not in ('/api/me','/api/workspace','/api/state','/api/calendar','/api/vae','/api/plan','/api/accept','/api/sync'):return 'Unknown route',404
     if request.method=='POST' and (request.mimetype!='application/json' or request.content_length is None or request.content_length>4096 or (request.headers.get('Origin') and urlsplit(request.headers['Origin']).netloc!=request.host)):return {'error':'Invalid preview request'},403
     if path=='/api/sync':return {'error':'External calendar writes are disabled in this synthetic preview.'},403
     if path=='/api/plan' and os.getenv('OPENAI_API_KEY'):return {'error':'Public preview uses the offline sampler. Remove live credentials from the preview deployment.'},403
@@ -53,7 +58,7 @@ def dispatch(path):
         with connect(directory/'scenario.sqlite') as db:init(db)
     handler=local_app.Handler.__new__(local_app.Handler)
     handler.path=request.full_path.rstrip('?')
-    handler.server=SimpleNamespace(db_path=directory/'scenario.sqlite',snapshot=SNAPSHOT.isoformat(),server_port=8765)
+    handler.server=SimpleNamespace(db_path=directory/'scenario.sqlite',snapshot=SNAPSHOT.isoformat(),server_port=8765,preview=True)
     handler.headers=dict(request.headers)
     handler.identity=lambda:dict(role=role,entity=1)
     handler.rfile=io.BytesIO(request.get_data())

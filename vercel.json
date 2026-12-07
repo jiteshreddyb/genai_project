@@ -1,1 +1,1 @@
-{"version":2,"builds":[{"src":"api/preview.py","use":"@vercel/python","config":{"includeFiles":["*.py","schema.sql","*.npz","*evaluation.json","*.html"]}}],"routes":[{"src":"/(.*)","dest":"api/preview.py"}]}
+{"version":2,"builds":[{"src":"api/preview.py","use":"@vercel/python","config":{"includeFiles":["*.py","schema.sql","*.npz","*evaluation.json","*.html","theme.css","training-calendar.js"]}}],"routes":[{"src":"/(.*)","dest":"api/preview.py"}]}
