@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
-from engine import calendar_series,calendar_sessions,calendar_years,connect,init,tracking,rows,audit
+from engine import calendar_series,calendar_sessions,calendar_years,connect,init,tracking,rows,audit,trainer_alerts
 from planner import propose,accept
 from integrations import publish, publish_trainee, trainee_calendar
 from moirai_forecast import ForecastUnavailable, compare, project
@@ -107,7 +107,8 @@ class Handler(BaseHTTPRequestHandler):
                         ready, message = False, str(err)
                     google_sandbox = dict(ready=ready, message=message)
                 return self.send(200,dict(name=name,sessions=sessions,progress=progress,
-                    years=calendar_years(db),snapshot=self.server.snapshot,google_sandbox=google_sandbox))
+                    years=calendar_years(db),snapshot=self.server.snapshot,google_sandbox=google_sandbox,
+                    alerts=trainer_alerts(db,entity) if trainer else []))
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})
         return self.admin_get()
 

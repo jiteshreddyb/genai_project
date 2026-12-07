@@ -102,7 +102,11 @@ async function load(){
  el('heading').textContent=trainer?'Trainer workspace':'Trainee workspace';
  const res=await fetch('/api/workspace');if(!res.ok)throw Error('Could not load workspace');
  const d=await res.json();el('note').textContent=d.name+' · Attendance snapshot '+d.snapshot;
- if(!trainer)show('My training progress',['Course','Year','Target hours','Completed hours','Booked hours'],d.progress.map(r=>[r.title,r.year,r.target_hours,r.completed_hours,r.booked_hours]));
+ if(trainer) {
+  if(d.alerts.length)show('Approved redistribution alerts',['Review date','Trainer alert'],d.alerts.map(r=>[r.cutoff,r.alert]));
+ } else {
+  show('My training progress',['Course','Year','Target hours','Completed hours','Booked hours'],d.progress.map(r=>[r.title,r.year,r.target_hours,r.completed_hours,r.booked_hours]));
+ }
  if (d.google_sandbox) {
   el('googleSandbox').hidden = false;
   el('forecastPanel').hidden = false;

@@ -14,7 +14,7 @@ test -f dual_vae_scenario.sqlite || python simulate.py dual_vae_scenario.sqlite 
 python app.py
 ```
 
-Open http://127.0.0.1:8765. Review the driver progress table, leave the review date at November 26, 2026, and select **Generate options**. Compare projected hours recovered, burden differences and specific driver changes. **Accept option** commits a single plan and queues calendar updates. **Sync approved changes to Google** publishes the affected sessions. Alerts appear in the trainer dashboard. The server uses the local database file for persistence. To run a disposable demonstration, copy vae_scenario.sqlite and use `python3 app.py --db demo.sqlite`.
+Open http://127.0.0.1:8765. Review the driver progress table, leave the review date at November 26, 2026, and select **Generate options**. Compare projected hours recovered, burden differences and specific driver changes. **Accept option** commits a single plan and queues calendar updates. **Sync approved changes to Google** publishes the affected sessions. Affected trainers see approved alerts in their workspace. The server uses the local database file for persistence. To run a disposable demonstration, copy vae_scenario.sqlite and use `python3 app.py --db demo.sqlite`.
 
 The first forecast downloads the Salesforce checkpoint. If the model is unavailable or the scenario lacks sufficient attendance history, the dashboard shows booked hours and observed progress. Forecast messages and planning become available once a Moirai forecast can be made. The offline sampler can generate plans without an OpenAI key while still using Moirai for scoring.
 
@@ -64,6 +64,8 @@ Candidates can book a spare seat, shift an existing booking into a less occupied
 The fairness metric is the difference between the highest and lowest **accepted changes per roster member** in each shift group and nationality group, including the candidate. Each year's burden is tracked separately. A maximum gap of 0.25 is a configurable research assumption in engine.py. The score equals Moirai-projected net hours recovered + 0.30 × balancing moves − 0.15 × added sessions − maximum burden gap. A moved booking contributes the destination's expected hours minus the source's expected hours. Approval reconfirms the Moirai rates used to score the draft, so plans created before this update need to be generated again.
 
 ## Verification and audit
+
+See the [technical report](TECHNICAL_REPORT.md) and [Responsible AI evaluation](RESPONSIBLE_AI_REPORT.md) for the requirements and test evidence.
 
 ```sh
 python3 -m unittest -v

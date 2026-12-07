@@ -21,7 +21,7 @@ class Roles(unittest.TestCase):
         with sqlite3.connect(self.path) as fixture:
             fixture.executescript((ROOT / 'rebuild.sql').read_text())
         fixture.close()
-        self.db=connect(self.path);self.addCleanup(self.db.close);auth.init_auth(self.db)
+        self.db=connect(self.path);self.addCleanup(self.db.close);auth.init_auth(self.db);init(self.db)
     def call(self,path,role=None,method='GET',body=None):
         h=Handler.__new__(Handler);h.server=SimpleNamespace(db_path=self.path,server_port=8765,snapshot='2026-11-26')
         h.headers={'Content-Type':'application/json'}
@@ -37,7 +37,6 @@ class Roles(unittest.TestCase):
         h.path=path;h.send=lambda code,value,*args:(code,value)
         return getattr(h,'do_'+method)()
     def test_calendar_and_forecast_actions_are_scoped(self):
-        init(self.db)
         with patch('app.publish_trainee', return_value={'added': 2, 'removed': 0}) as sync:
             self.assertEqual(self.call('/api/trainee/calendar-sync','trainee','POST',{'driver':2})[0],400)
             sync.assert_not_called()
@@ -63,6 +62,19 @@ class Roles(unittest.TestCase):
             self.assertEqual(len(payload['sessions']),expected)
             self.assertTrue(all(row['driver_id']==1 for row in payload['progress']))
             with self.db:self.db.execute('delete from login_session')
+    def test_trainer_only_sees_assigned_approved_alerts(self):
+        with self.db:
+            self.db.executemany('insert into plan(id,cutoff,actions,score,alert,state) values(?,?,?,?,?,?)', [
+                ('accepted-mine','2026-11-26',json.dumps([{'trainer':1}]),1,'Approved own alert','accepted'),
+                ('accepted-other','2026-11-26',json.dumps([{'trainer':2}]),1,'Another trainer alert','accepted'),
+                ('draft-mine','2026-11-26',json.dumps([{'trainer':1}]),1,'My draft alert','offered'),
+            ])
+        _, workspace = self.call('/api/workspace?entity=2','trainer')
+        self.assertEqual([item['alert'] for item in workspace['alerts']], ['Approved own alert'])
+        with self.db:
+            self.db.execute('delete from login_session')
+        _, workspace = self.call('/api/workspace','trainee')
+        self.assertEqual(workspace['alerts'], [])
     def test_password_login_for_each_role(self):
         for role in ('admin', 'trainer', 'trainee'):
             entity = None if role == 'admin' else 1

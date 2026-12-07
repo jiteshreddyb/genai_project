@@ -45,6 +45,16 @@ def init(db):
 def audit(db,kind,data):
     db.execute('insert into decision(kind,detail) values(?,?)',(kind,json.dumps(data)))
 
+def trainer_alerts(db, trainer_id):
+    """Return approved alerts for trainers on either side of a booking change."""
+    return rows(db, """select p.cutoff, p.alert from plan p
+        where p.state='accepted' and exists (
+            select 1 from json_each(p.actions) a
+            left join session source on source.id=json_extract(a.value,'$.from')
+            left join session destination on destination.id=json_extract(a.value,'$.slot')
+            where ? in (source.trainer_id, destination.trainer_id, json_extract(a.value,'$.trainer'))
+        ) order by p.rowid desc limit 20""", (trainer_id,))
+
 def calendar_years(db):
     return [r[0] for r in db.execute('select distinct year from target order by year')]
 

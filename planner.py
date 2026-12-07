@@ -9,11 +9,12 @@ from moirai_forecast import project
 
 def propose(db,cutoff,n,snapshot):
     require(type(n) is int and 1<=n<=24,'Use 1–24 samples')
+    run_id = uuid.uuid4().hex
     projection=project(db,date.fromisoformat(cutoff),date.fromisoformat(snapshot))
     targets,_=tracking(db,cutoff,projection)
     options=catalog(db,cutoff,targets)
     if not options:
-        audit(db,"no_options",dict(cutoff=cutoff,requested=n,forecast=projection.metadata))
+        audit(db,"no_options",dict(run_id=run_id,cutoff=cutoff,requested=n,forecast=projection.metadata))
         return []
     rng=random.SystemRandom()
     live=bool(os.getenv('OPENAI_API_KEY'))
@@ -28,7 +29,7 @@ def propose(db,cutoff,n,snapshot):
                 evidence={r['driver_id']:{} for r in targets}
                 for r in targets:evidence[r['driver_id']][r['course_id']]=r['gap']
                 proposal=model(dict(task='Return {"indices":[...]} selecting 1–8 distinct drivers from indexed choices. Prioritize expected hour recovery and balanced group burden.',choices=[dict(index=j,action=a,gaps=evidence[a['driver']],shift=next(r['shift_group'] for r in targets if r['driver_id']==a['driver']),nationality=next(r['nationality'] for r in targets if r['driver_id']==a['driver'])) for j,a in enumerate(choices)],previous_results=feedback[-3:]))
-                audit(db,'model_selection',dict(sample=i,choices=choices,response=proposal))
+                audit(db,'model_selection',dict(run_id=run_id,sample=i,choices=choices,response=proposal))
                 ids=proposal.get('indices') if isinstance(proposal,dict) else None
                 require(isinstance(ids,list) and 1<=len(ids)<=8 and all(type(j) is int and 0<=j<len(choices) for j in ids),'Unknown option reference')
                 actions=[choices[j] for j in ids]
@@ -57,27 +58,35 @@ def propose(db,cutoff,n,snapshot):
             alert='Please review this training adjustment. '+facts
             if live:
                 # A bounded language grammar keeps free-text entities and unsupported numerical claims out of alerts.
-                phrase=model(dict(task='Compose the trainer alert by choosing an opener and a closing request. Return JSON with opener and close copied from the supplied phrase lists.',facts=facts,opener=['Training shortfall projected.','Some drivers may miss their training target.'],close=['Please review the proposed changes.','Please confirm whether these changes can go ahead.']))
-                audit(db,'model_alert',dict(response=phrase))
-                require(isinstance(phrase,dict) and phrase.get('opener') in ('Training shortfall projected.','Some drivers may miss their training target.') and phrase.get('close') in ('Please review the proposed changes.','Please confirm whether these changes can go ahead.'),'Unsupported alert language')
-                alert=phrase['opener']+' '+facts+' '+phrase['close']
+                openers = ['Training shortfall projected.', 'Some drivers may miss their training target.']
+                closings = ['Please review the schedule change details.', 'Please check the affected training sessions.']
+                try:
+                    phrase = model(dict(task='Choose an opener and closing for the trainer alert. Return JSON with opener and close copied from the supplied lists.',
+                                        facts=facts, opener=openers, close=closings))
+                    audit(db, 'model_alert', dict(run_id=run_id, sample=i, response=phrase))
+                    require(isinstance(phrase,dict) and phrase.get('opener') in openers and
+                            phrase.get('close') in closings, 'Unsupported alert language')
+                    alert = phrase['opener'] + ' ' + facts + ' ' + phrase['close']
+                except (OSError, ValueError, KeyError, IndexError, TypeError) as err:
+                    audit(db, 'alert_fallback', dict(run_id=run_id, sample=i, reason=str(err)))
             pid=uuid.uuid4().hex
             db.execute('insert into plan(id,cutoff,actions,score,alert,forecast_key) values(?,?,?,?,?,?)',
                        (pid,cutoff,json.dumps(actions),metrics['score'],alert,projection.key))
             valid.append(dict(id=pid,actions=actions,alert=alert,**metrics))
             results.append(dict(status="Valid",score=metrics["score"]))
             feedback.append(metrics)
-            audit(db,'candidate_valid',dict(id=pid,mode=mode,cutoff=cutoff,actions=actions,**metrics))
+            audit(db,'candidate_valid',dict(run_id=run_id,sample=i,id=pid,mode=mode,cutoff=cutoff,actions=actions,**metrics))
         except (Invalid,ValueError,KeyError,IndexError,TypeError) as err:
             results.append(dict(status="Rejected",reason=str(err)))
             feedback.append(str(err))
-            audit(db,'candidate_rejected',dict(mode=mode,actions=actions,reason=str(err)))
+            audit(db,'candidate_rejected',dict(run_id=run_id,sample=i,mode=mode,actions=actions,reason=str(err)))
         except OSError as err:
             results.append(dict(status='Provider error',reason=str(err)))
-            audit(db,'provider_error',dict(sample=i,reason=str(err)))
+            audit(db,'provider_error',dict(run_id=run_id,sample=i,reason=str(err)))
             break
     valid.sort(key=lambda p:-p['score'])
-    audit(db,'ranked',dict(mode=mode,requested=n,cutoff=cutoff,forecast=projection.metadata,results=results,ordered_ids=[p['id'] for p in valid]))
+    audit(db,'ranked',dict(run_id=run_id,mode=mode,requested=n,attempted=len(results),
+                          cutoff=cutoff,forecast=projection.metadata,results=results,ordered_ids=[p['id'] for p in valid]))
     return valid
 
 def accept(db,pid,snapshot):

@@ -52,13 +52,25 @@ class Workflow(unittest.TestCase):
         move={'driver':target['driver_id'],'slot':dest,'from':src['id']}
         self.assertIn(move,engine.catalog(self.db,self.day,self.targets))
         self.assertEqual(self.trial([move])['moves'],1)
+    def test_night_shift_burden_accumulates_across_plans(self):
+        night_driver_by_nation = {t['nationality']:t['driver_id'] for t in self.targets if t['shift_group']=='night'}
+        prior_drivers = set(night_driver_by_nation.values())
+        self.assertEqual(len(prior_drivers),5)
+        candidate = next(a for a in self.options if 'trainer' in a and
+                         any(t['driver_id']==a['driver'] and t['shift_group']=='night' for t in self.targets))
+        self.trial([candidate])
+        with self.db:
+            self.db.execute("insert into plan(id,state) values('prior','accepted')")
+            self.db.executemany("insert into burden values(?,2026,'prior')", [(driver,) for driver in prior_drivers])
+        with self.assertRaisesRegex(engine.Invalid,'burden'):
+            self.trial([candidate])
     def test_forecast(self):
         self.assertEqual(sum(r['actual'] for r in self.targets),1274)
         for r in self.targets:self.assertAlmostEqual(r['forecast'],r['actual']+r['rate']*r['booked'],places=2)
     def test_live_protocol_and_calendar_retry(self):
         option=next(a for a in self.options if 'trainer' in a)
         with patch('planner.project',return_value=self.projection):
-            with patch.dict('os.environ',OPENAI_API_KEY='test'),patch('planner.catalog',return_value=[option]),patch('planner.model',side_effect=[{'indices':[222]},{'indices':[0]},{'opener':'Training shortfall projected.','close':'Please review the proposed changes.'}]):
+            with patch.dict('os.environ',OPENAI_API_KEY='test'),patch('planner.catalog',return_value=[option]),patch('planner.model',side_effect=[{'indices':[222]},{'indices':[0]},{'opener':'Training shortfall projected.','close':'Please review the schedule change details.'}]):
                 with self.db:valid=planner.propose(self.db,self.day,2,self.day)
             self.assertEqual(len(valid),1)
             self.assertIn('Moirai',valid[0]['alert'])
@@ -73,6 +85,18 @@ class Workflow(unittest.TestCase):
             with self.db:self.assertEqual(integrations.publish(self.db),1)
             self.assertEqual(api.call_args.args[-1],'PATCH')
             self.assertEqual(integrations.publish(self.db),0)
+    def test_alert_provider_failure_keeps_valid_plan_and_audits_fallback(self):
+        option = next(a for a in self.options if 'trainer' in a)
+        with patch('planner.project',return_value=self.projection), patch('planner.catalog',return_value=[option]), \
+             patch.dict('os.environ',OPENAI_API_KEY='test'), \
+             patch('planner.model',side_effect=[{'indices':[0]}, OSError('Provider timed out')]), self.db:
+            valid = planner.propose(self.db,self.day,1,self.day)
+        self.assertEqual(len(valid),1)
+        self.assertIn('Moirai projects',valid[0]['alert'])
+        decisions = {row['kind']:json.loads(row['detail']) for row in self.db.execute('select * from decision')}
+        self.assertEqual(decisions['model_selection']['run_id'],decisions['alert_fallback']['run_id'])
+        self.assertEqual(decisions['alert_fallback']['run_id'],decisions['ranked']['run_id'])
+        self.assertEqual(decisions['ranked']['attempted'],1)
     def test_trainee_calendar_retry_and_cancellation(self):
         first = 'driver1@group.calendar.google.com'
         second = 'driver2@group.calendar.google.com'
