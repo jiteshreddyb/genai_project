@@ -171,7 +171,7 @@
 
   if (portal) {
     adminLink.hidden = true;
-    document.getElementById('roles').hidden = true;
+    document.getElementById('roles').hidden = portal === 'admin';
     const heading = portal === 'admin' ? 'Admin login' : 'Training Portal';
     document.getElementById('heading').textContent = heading;
     document.title = heading + ' | Driver Training Optimiser';
@@ -191,7 +191,7 @@
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    const role = portal === 'training' ? undefined : (portal === 'admin' || admin ? 'admin' : form.elements.role.value);
+    const role = portal === 'admin' || admin ? 'admin' : form.elements.role.value;
     if (preview) {
       location.assign('/demo/' + role);
       return;
@@ -210,7 +210,9 @@
         return;
       }
       const result = await response.json();
-      error.textContent = result.error;
+      error.textContent = portal === 'training' && response.status === 401
+        ? 'Check your username, password, and selected role.'
+        : result.error;
     } catch {
       error.textContent = 'Could not sign in. Try again.';
     } finally {

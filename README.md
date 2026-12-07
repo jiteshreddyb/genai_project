@@ -133,7 +133,7 @@ Deploy one Docker web service from this directory, with a persistent volume writ
 | `admin.f437.xyz` | Moirai tracking, redistribution, and approval |
 | `portal.f437.xyz` | Training Portal. Trainers see their teaching calendar and rosters. Trainees see their own calendar, progress, forecast drafts, and sandbox sync. |
 
-Add both domains to the same deployed service and copy the exact DNS record values it displays into the GoDaddy DNS zone for `f437.xyz`. Check that HTTPS shows the matching sign-in on each address. The Training Portal uses the existing account's role to open the correct workspace. Admin sessions are scoped to the separate admin hostname.
+Add both domains to the same deployed service and copy the exact DNS record values it displays into the GoDaddy DNS zone for `f437.xyz`. Check that HTTPS shows the matching sign-in on each address. Select **Trainer** or **Trainee** in the Training Portal and sign in with an account of that type. Admin sessions are scoped to the separate admin hostname.
 
 On an existing deployment, verify `portal.f437.xyz` in Render after saving its `portal` CNAME in GoDaddy. The old `trainer.f437.xyz` and `trainee.f437.xyz` addresses redirect to the Training Portal if their DNS records and custom domain assignments are retained. Users sign in on the new hostname with their existing credentials.
 

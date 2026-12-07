@@ -65,7 +65,7 @@ class ProductionPortals(unittest.TestCase):
             with self.subTest(role=role):
                 base = f'https://{host}.f437.xyz'
                 self.assertIn(f'data-portal="{page}"'.encode(), self.call(host, '/')[2])
-                status, headers, _ = self.login(host, role)
+                status, headers, _ = self.login(host, role, role)
                 self.assertEqual(status, 200)
                 cookie = headers['Set-Cookie']
                 self.assertIn('Secure', cookie)
@@ -76,6 +76,10 @@ class ProductionPortals(unittest.TestCase):
                 self.assertEqual(self.login(other, role, role)[0], 403)
                 self.assertEqual(self.call(other, '/api/me', cookie=token)[0], 401)
                 if host == 'portal':
+                    wrong_role = 'trainer' if role == 'trainee' else 'trainee'
+                    code, denied_headers, _ = self.login(host, role, wrong_role)
+                    self.assertEqual(code, 401)
+                    self.assertNotIn('Set-Cookie', denied_headers)
                     code, _, data = self.call(host, '/api/workspace', cookie=token)
                     self.assertEqual(code, 200)
                     self.assertEqual(bool(json.loads(data)['progress']), role == 'trainee')
