@@ -35,7 +35,7 @@ def validate_schedule(db):
     if problems:
         raise ValueError(problems[0])
 
-def generate(path, year, years, seed, as_of, *, demo_logins=True):
+def generate(path, year, years, seed, as_of, *, demo_logins=True, disruptions=None, disruption_seed=None):
     rng = random.Random(seed)
     first = date(year, 1, 1)
     last = date(year + years - 1, 12, 31)
@@ -83,6 +83,11 @@ def generate(path, year, years, seed, as_of, *, demo_logins=True):
             day+=timedelta(days=1)
         validate_schedule(db)
 
+        if disruptions is not None:
+            from disruptions import apply_disruptions
+            apply_disruptions(db, first, min(as_of, last + timedelta(days=1)),
+                              disruptions, seed if disruption_seed is None else disruption_seed)
+
         if demo_logins:
             from logins import sync_logins
             new_logins = sync_logins(db)
@@ -102,5 +107,10 @@ if __name__=='__main__':
     ap.add_argument('--years',type=int,default=2)
     ap.add_argument('--seed',type=int,default=42)
     ap.add_argument('--as-of',type=date.fromisoformat,default=SNAPSHOT)
+    ap.add_argument('--disruptions', choices=('routine','stress'), help='Apply synthetic disruptions to observed attendance')
+    ap.add_argument('--disruption-seed', type=int, help='Replay different disruptions on the same seeded schedule')
     args=ap.parse_args()
-    generate(args.output,args.year,args.years,args.seed,args.as_of)
+    if args.disruption_seed is not None and args.disruptions is None:
+        ap.error('--disruption-seed requires --disruptions')
+    generate(args.output,args.year,args.years,args.seed,args.as_of,
+             disruptions=args.disruptions,disruption_seed=args.disruption_seed)

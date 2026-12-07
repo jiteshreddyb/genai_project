@@ -28,6 +28,20 @@ python3 attendance_stream.py --db scenario.sqlite > attendance.ndjson
 
 Use a fresh filename for each scenario. The seed drives annual targets, driver attendance propensities, cohort assignments, booking gaps, attendance outcomes and nationality assignments. The generator preserves the weekday shift template, overnight boundaries and trainer availability. It anchors training to each year's first and last weekdays. Generation checks capacity, trainer windows, double bookings and the two-hour buffer around driver shifts before saving. The stream emits observed attendance in time order, with session end used as the synthetic observation timestamp. The packaged database is the original project scenario. New seeds generate independent scenarios.
 
+### Disruption scenarios
+
+Generate matched scenarios with the same calendar seed and different observed disruptions:
+
+```sh
+python3 simulate.py baseline.sqlite --year 2026 --years 1 --seed 42
+python3 simulate.py disrupted.sqlite --year 2026 --years 1 --seed 42 --disruptions stress --disruption-seed 7
+python3 attendance_stream.py --db disrupted.sqlite > disrupted-attendance.ndjson
+```
+
+The optional `routine` and `stress` profiles sample seasonal, multi-day driver and trainer absences and shared site closures. One trainer or site episode can affect many bookings. The simulator keeps the original schedule and records the affected bookings plus their baseline statuses. Episode end dates are exclusive, and the observation snapshot hides future outcomes. Keep the calendar seed fixed and vary `--disruption-seed` for repeated stress tests. Profile probabilities are synthetic assumptions. An improved schedule would need to demonstrate better outcomes on the same test scenarios.
+
+The design builds on the separation of scheduling and disruption simulation in [Van Kempen et al. (2022), Section 3.3](https://doi.org/10.1016/j.trpro.2022.02.053). The driver-training implementation adds a shared site-closure mechanism and preserves an affected-booking trace for paired comparisons.
+
 ## Planner and Google configuration
 
 With no credentials, the offline sampler exercises the same constraints, scoring and approval path and uses template alerts. To use live model sampling, expose an OpenAI API key to the process and optionally set PLANNER_MODEL (default gpt-4o-mini). The model must support Chat Completions, JSON-object responses and temperature. Restart the server after configuring the environment. In live mode the planner sends synthetic option evidence, group membership and earlier trial feedback to OpenAI. Each sample selects indices into a bounded evidence set. A second model call selects grounded alert language, and the backend inserts verified trainer names and numeric justification. Provider errors are visible in Decision history.
