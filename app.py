@@ -3,6 +3,8 @@ from contextlib import closing
 import argparse
 import json
 import os
+import logins
+import time
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
@@ -12,6 +14,26 @@ from integrations import publish
 
 ROOT=Path(__file__).resolve().parent
 class Handler(BaseHTTPRequestHandler):
+    def password_login(self):
+        try:
+            size=int(self.headers.get('Content-Length','0'))
+            if not 0<size<=1024:raise ValueError
+            body=json.loads(self.rfile.read(size))
+            username,password=str(body.get('username','')),str(body.get('password',''))
+        except (ValueError,AttributeError):
+            return self.send(400,{'error':'Invalid request'})
+        with closing(connect(self.server.db_path)) as db:
+            token=logins.login(db,username,password)
+        if not token:
+            time.sleep(.5)
+            return self.send(401,{'error':'Incorrect username or password'})
+        data=b'{"ok":true}'
+        self.send_response(200)
+        self.send_header('Cache-Control','no-store');self.send_header('Content-Type','application/json')
+        self.send_header('Content-Length',str(len(data)))
+        self.send_header('Set-Cookie',f'training_session={token}; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax')
+        self.end_headers();self.wfile.write(data)
+    
     def send(self,code,value,mime='application/json'):
         data=json.dumps(value).encode() if mime=='application/json' else value
         self.send_response(code); self.send_header("Cache-Control","no-store"); self.send_header('Content-Type',mime); self.send_header('Content-Length',str(len(data))); self.end_headers(); self.wfile.write(data)
@@ -99,6 +121,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if self.headers.get('Content-Type')!='application/json' or self.headers.get('Origin') not in (None,f'http://127.0.0.1:{self.server.server_port}',f'http://localhost:{self.server.server_port}'):
             return self.send(403,{'error':'Local JSON requests only'})
+        if self.path=='/auth/password':return self.password_login()
         user=self.identity()
         if not user:return self.send(401,{'error':'Sign in required'})
         if self.path=='/auth/logout':
@@ -137,6 +160,9 @@ if __name__=='__main__':
     db=connect(args.db);init(db);auth.init_auth(db)
     with db:db.execute("insert or replace into setting values('snapshot',?)",(args.snapshot,))
     db.close()
+    import logins
+    made=logins.setup_logins(args.db)
+    if made:print(f'Created {len(made)} logins; see {args.db.with_suffix(".logins.csv")}',flush=True)
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
     server.db_path=args.db;server.snapshot=args.snapshot
     print(f'Open http://127.0.0.1:{args.port}',flush=True)
