@@ -6,6 +6,7 @@ import json
 import os
 import logins
 import time
+import reschedule
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
@@ -33,6 +34,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(403, {'error':'Use the sign-in page for your account role.'})
         with closing(connect(self.server.db_path)) as db:
             token=logins.login(db,username,password,role=role,allowed_roles=allowed_roles)
+            conn=connect(args.db);reschedule.seed_fallout(conn,args.snapshot);conn.commit();conn.close()
         if not token:
             time.sleep(.5)
             return self.send(401,{'error':'Incorrect username or password'})
@@ -82,6 +84,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200,html,'text/html; charset=utf-8')
         if not user:return self.send(401,{'error':'Sign in required'})
         if url.path=='/api/me':return self.send(200,{'role':user['role']})
+        if url.path=='/api/notices' and user['role']=='trainee':
+            with closing(connect(self.server.db_path)) as db:
+                return self.send(200,reschedule.notices_for(db,user['entity'],self.server.snapshot))
         if url.path=='/api/workspace' and user['role'] in ('trainer','trainee'):
             with closing(connect(self.server.db_path)) as db:
                 trainer=user['role']=='trainer'
@@ -248,6 +253,15 @@ class Handler(BaseHTTPRequestHandler):
             with closing(connect(self.server.db_path)) as db, db:
                 db.execute('delete from login_session where key=?',(auth.digest(auth.cookie(self.headers,'training_session')),))
             return self.redirect('/','',0)
+
+        if self.path=='/api/reschedule' and user['role']=='trainee':
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if not 0<size<=1024:raise ValueError('Invalid request size')
+                body=json.loads(self.rfile.read(size))
+                with closing(connect(self.server.db_path)) as db:
+                    return self.send(200,reschedule.rebook(db,user['entity'],int(body['notice_id']),int(body['session_id']),self.server.snapshot))
+        except (ValueError,KeyError,TypeError) as err:return self.send(400,{'error':str(err)})
         if self.path in ('/api/trainee/calendar-sync', '/api/forecast-message', '/api/moirai-message'):
             return self.forecast_or_trainee_action(user)
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})
