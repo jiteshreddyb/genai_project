@@ -16,7 +16,7 @@ class DisruptionScenarios(unittest.TestCase):
                 path = Path(directory) / f'{index}.sqlite'
                 profile = 'stress' if disruption_seed is not None else None
                 generate(path, 2026, 1, 42, SNAPSHOT, demo_logins=False,
-                         disruptions=profile, disruption_seed=disruption_seed)
+                         disruptions=profile, disruption_seed=disruption_seed, demo_fallout=False)
                 databases.append(stack.enter_context(closing(connect(path))))
             baseline, stressed, replay, different = databases
             for table in ('driver', 'target', 'session'):

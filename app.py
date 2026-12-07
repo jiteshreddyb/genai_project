@@ -8,6 +8,7 @@ import sqlite3
 import logins
 import logging
 import time
+import reschedule
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
@@ -90,6 +91,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200,html,'text/html; charset=utf-8')
         if not user:return self.send(401,{'error':'Sign in required'})
         if url.path=='/api/me':return self.send(200,{'role':user['role']})
+        if url.path=='/api/notices' and user['role']=='trainee':
+            path, _, as_of = self.data_context()
+            with closing(connect(path)) as db:
+                return self.send(200,reschedule.notices_for(db,user['entity'],as_of))
         if url.path=='/api/workspace' and user['role'] in ('trainer','trainee'):
             path, scenario, snapshot = self.data_context()
             with closing(connect(path)) as db:
@@ -273,6 +278,17 @@ class Handler(BaseHTTPRequestHandler):
             with closing(connect(self.server.db_path)) as db, db:
                 db.execute('delete from login_session where key=?',(auth.digest(auth.cookie(self.headers,'training_session')),))
             return self.redirect('/','',0)
+
+        if self.path=='/api/reschedule' and user['role']=='trainee':
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if not 0<size<=1024:raise ValueError('Invalid request size')
+                body=json.loads(self.rfile.read(size))
+                path, _, as_of = self.data_context()
+                with closing(connect(path)) as db:
+                    return self.send(200,reschedule.rebook(db,user['entity'],int(body['notice_id']),int(body['session_id']),as_of))
+            except (ValueError,KeyError,TypeError) as err:
+                return self.send(400,{'error':str(err)})
         if self.path in ('/api/trainee/calendar-sync', '/api/forecast-message', '/api/moirai-message'):
             return self.forecast_or_trainee_action(user)
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})

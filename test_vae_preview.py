@@ -19,7 +19,7 @@ class Preview(unittest.TestCase):
         self.assertEqual(code,200)
         temp=tempfile.TemporaryDirectory();self.addCleanup(temp.cleanup)
         path=Path(temp.name)/'seed42.sqlite'
-        generate(path,2026,2,42,SNAPSHOT)
+        generate(path,2026,2,42,SNAPSHOT, demo_fallout=False)
         db=connect(path)
         try:
             self.assertEqual([(d['id'],d['shift'],d['nationality']) for d in data['drivers']],

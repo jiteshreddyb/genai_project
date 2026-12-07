@@ -35,7 +35,7 @@ def validate_schedule(db):
     if problems:
         raise ValueError(problems[0])
 
-def generate(path, year, years, seed, as_of, *, demo_logins=True, disruptions=None, disruption_seed=None):
+def generate(path, year, years, seed, as_of, *, demo_logins=True, disruptions=None, disruption_seed=None, demo_fallout=True):
     rng = random.Random(seed)
     first = date(year, 1, 1)
     last = date(year + years - 1, 12, 31)
@@ -91,6 +91,9 @@ def generate(path, year, years, seed, as_of, *, demo_logins=True, disruptions=No
         if demo_logins:
             from logins import sync_logins
             new_logins = sync_logins(db)
+        if demo_fallout:
+            from reschedule import seed_fallout
+            seed_fallout(db, as_of)
         db.commit()
         db.close()
         import os

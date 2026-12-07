@@ -45,7 +45,7 @@ def activate(base, snapshot, body):
         if not isinstance(profile, str) or profile not in (*PROFILES, 'none'):
             raise ValueError('Choose Routine, Stress or No disruptions.')
         years = calendar_years(registry)
-        identity = ['v1', years, snapshot, seed, profile]
+        identity = ['v2', years, snapshot, seed, profile]
         key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         base = Path(base)
         path = base.parent / f'{base.name}.{key}.sqlite'
@@ -53,7 +53,8 @@ def activate(base, snapshot, body):
             with TemporaryDirectory(dir=base.parent) as folder:
                 stage = Path(folder) / 'generated.sqlite'
                 generate(stage, years[0], years[-1] - years[0] + 1, seed, date.fromisoformat(snapshot),
-                         demo_logins=False, disruptions=None if profile == 'none' else profile)
+                         demo_logins=False, disruptions=None if profile == 'none' else profile,
+                         demo_fallout=profile != 'none')
                 with closing(connect(stage)) as db:
                     init(db)
                     with db:
@@ -63,7 +64,12 @@ def activate(base, snapshot, body):
             has_disruptions = profile != 'none'
             causes = dict(db.execute('SELECT cause,count(*) FROM disruption WHERE extension=0 GROUP BY cause').fetchall()) if has_disruptions else {}
             impacted = db.execute('SELECT count(*) FROM disruption_impact').fetchone()[0] if has_disruptions else 0
-            cancelled = db.execute('SELECT count(*) FROM disrupted_session').fetchone()[0] if has_disruptions else 0
+            cancelled = 0
+            if has_disruptions:
+                cancelled = db.execute('''SELECT count(*) FROM (
+                    SELECT id FROM disrupted_session UNION SELECT session_id FROM session_cancellation
+                )''').fetchone()[0]
+                impacted += db.execute('SELECT count(*) FROM reschedule_notice').fetchone()[0]
         result = dict(id=key, seed=seed, profile=profile, snapshot=snapshot, causes=causes,
                       affected_bookings=impacted, cancelled_classes=cancelled)
         registry.execute("INSERT OR REPLACE INTO setting VALUES ('active_scenario', ?)", (json.dumps(result),))

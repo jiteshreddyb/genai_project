@@ -15,6 +15,8 @@ def connect(path):
     return db
 
 def init(db):
+    from reschedule import init_reschedule
+    init_reschedule(db)
     db.executescript("""
     CREATE TABLE IF NOT EXISTS decision(id INTEGER PRIMARY KEY,ts TEXT DEFAULT CURRENT_TIMESTAMP,kind TEXT,detail TEXT);
     CREATE TABLE IF NOT EXISTS plan(id TEXT PRIMARY KEY,cutoff TEXT,actions TEXT,score REAL,alert TEXT,state TEXT DEFAULT 'offered',forecast_key TEXT);
@@ -69,13 +71,13 @@ def calendar_sessions(db, year=None):
 
 
 def annotate_disrupted_classes(db, sessions):
-    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='disrupted_session'").fetchone():
-        return
-    cancelled = {r['id']: r for r in db.execute('SELECT * FROM disrupted_session')}
+    cancelled = {r['session_id']: dict(status='cancelled', disruption=r['reason'])
+                 for r in db.execute('SELECT session_id,reason FROM session_cancellation')}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='disrupted_session'").fetchone():
+        cancelled.update({r['id']: dict(status='cancelled', disruption=r['cause'], disruption_known_at=r['known_day'])
+                          for r in db.execute('SELECT * FROM disrupted_session')})
     for session in sessions:
-        event = cancelled.get(session['id'])
-        if event:
-            session.update(status='cancelled', disruption=event['cause'], disruption_known_at=event['known_day'])
+        session.update(cancelled.get(session['id'], {}))
 
 def calendar_series(db, snapshot):
     """Monthly seat-hours at the attendance snapshot, across all scenario years."""
@@ -152,7 +154,7 @@ def require(condition,message):
 
 def catalog(db,cutoff,targets):
     year=int(cutoff[:4])
-    slots=rows(db,"select * from open_seats where start>=? and start<? and seats_left>0 order by seats_left desc,start",(cutoff,f'{year+1}-01-01'))
+    slots=rows(db,"select * from open_seats where start>=? and start<? and seats_left>0 and id not in (select session_id from session_cancellation) order by seats_left desc,start",(cutoff,f'{year+1}-01-01'))
     windows=rows(db,"""select w.*,q.course_id from trainer_window w join qualification q using(trainer_id)
       where w.start>=? and w.start<? and not exists(select 1 from session s where s.trainer_id=w.trainer_id and s.start<w.end and s.end>w.start) order by w.start""",(cutoff,f'{year+1}-01-01'))
     options=[]
@@ -197,6 +199,8 @@ def apply_action(db,a,cutoff):
             require(not db.execute('select 1 from session where trainer_id=? and start<? and end>?',(t,e,s)).fetchone(),'Trainer overlap')
             sid=db.execute('insert into session(trainer_id,course_id,start,end,capacity) values(?,?,?,?,12)',(t,k,s,e)).lastrowid
     else: sid=a['slot']
+    require(not db.execute('select 1 from session_cancellation where session_id=?',(sid,)).fetchone(),
+            'Session was cancelled')
     row=db.execute('select * from open_seats where id=?',(sid,)).fetchone()
     require(row,'Unknown slot')
     s,e,k=row['start'],row['end'],row['course_id']
