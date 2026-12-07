@@ -56,6 +56,16 @@ def generate(path, year, years, seed, as_of):
                      (d,f'{day} 21:00:00',f'{day+timedelta(days=1)} 03:00:00') for d in drivers])
             day+=timedelta(days=1)
         db.commit()
+
+        from logins import sync_logins
+        new_logins = sync_logins(db)
+        db.commit()
+        db.close()
+        import os
+        os.link(stage,path)
+        from logins import export_csv, ADMIN_USER, ADMIN_PASSWORD
+        export_csv(path.with_suffix('.logins.csv'), [(ADMIN_USER, ADMIN_PASSWORD, 'admin', '')] + new_logins)
+        
         db.close()
         import os
         os.link(stage,path)
