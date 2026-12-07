@@ -12,6 +12,7 @@ from urllib.parse import urlsplit,parse_qs
 from engine import calendar_series,calendar_sessions,calendar_years,connect,init,tracking,rows,audit
 from planner import propose,accept
 from integrations import publish, publish_trainee, trainee_calendar
+from moirai_forecast import ForecastUnavailable, compare, project
 
 ROOT=Path(__file__).resolve().parent
 STATIC_ASSETS={'/theme.css':'text/css', '/training-calendar.js':'text/javascript'}
@@ -27,6 +28,10 @@ class Handler(BaseHTTPRequestHandler):
             if role is not None and role not in ('admin','trainer','trainee'):raise ValueError
         except (ValueError,AttributeError):
             return self.send(400,{'error':'Invalid request'})
+        host_role = getattr(self.server, 'role', None)
+        if host_role and role not in (None, host_role):
+            return self.send(403, {'error':'Use the sign-in page for your account role.'})
+        role = host_role or role
         with closing(connect(self.server.db_path)) as db:
             token=logins.login(db,username,password,role=role)
         if not token:
@@ -36,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header('Cache-Control','no-store');self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(data)))
-        self.send_header('Set-Cookie',f'training_session={token}; Path=/; Max-Age=28800; HttpOnly; SameSite=Lax')
+        self.session_cookie(token, 28800)
         self.end_headers();self.wfile.write(data)
     
     def send(self,code,value,mime='application/json'):
@@ -45,16 +50,24 @@ class Handler(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         self.log_message("%s %s %s",self.command,urlsplit(self.path).path,code)
 
-    def redirect(self,url,name,token,age):
+    def session_cookie(self, token, age):
+        secure = '; Secure' if getattr(self.server, 'origin', None) else ''
+        self.send_header('Set-Cookie',f'training_session={token}; Path=/; Max-Age={age}; HttpOnly; SameSite=Lax{secure}')
+
+    def redirect(self,url,token,age):
         self.send_response(303)
         self.send_header('Location',url)
         self.send_header('Cache-Control','no-store')
-        self.send_header('Set-Cookie',f'{name}={token}; Path=/; Max-Age={age}; HttpOnly; SameSite=Lax')
+        self.send_header('Content-Type','text/plain; charset=utf-8')
+        self.send_header('Content-Length','0')
+        self.session_cookie(token, age)
         self.end_headers()
 
     def identity(self):
         with closing(connect(self.server.db_path)) as db:
-            return auth.principal(db,self.headers)
+            user = auth.principal(db,self.headers)
+        host_role = getattr(self.server, 'role', None)
+        return user if user and host_role in (None, user['role']) else None
 
     def do_GET(self):
         url=urlsplit(self.path)
@@ -63,7 +76,11 @@ class Handler(BaseHTTPRequestHandler):
         user=self.identity()
         if url.path=='/':
             page='index.html' if not user else ('dashboard.html' if user['role']=='admin' else 'portal.html')
-            return self.send(200,(ROOT/page).read_bytes(),'text/html; charset=utf-8')
+            html = (ROOT/page).read_bytes()
+            host_role = getattr(self.server, 'role', None)
+            if not user and host_role:
+                html = html.replace(b'<body>', f'<body data-role="{host_role}">'.encode(), 1)
+            return self.send(200,html,'text/html; charset=utf-8')
         if not user:return self.send(401,{'error':'Sign in required'})
         if url.path=='/api/me':return self.send(200,{'role':user['role']})
         if url.path=='/api/workspace' and user['role'] in ('trainer','trainee'):
@@ -118,7 +135,6 @@ class Handler(BaseHTTPRequestHandler):
         db=connect(self.server.db_path)
         try:
             if url.path=='/api/moirai':
-                from moirai_forecast import compare
                 try:
                     snapshot=date.fromisoformat(self.server.snapshot)
                     review=date.fromisoformat(parse_qs(url.query).get('date',[self.server.snapshot])[0])
@@ -127,7 +143,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.send(200,compare(db,review,snapshot))
                 except ValueError as err:
                     return self.send(400,{'error':str(err)})
-                except (RuntimeError,OSError,ImportError) as err:
+                except ForecastUnavailable as err:
                     return self.send(503,{'error':str(err)})
             if url.path=='/api/calendar':
                 with db:
@@ -136,11 +152,28 @@ class Handler(BaseHTTPRequestHandler):
                         series=calendar_series(db,self.server.snapshot),snapshot=self.server.snapshot))
             if url.path!='/api/state':return self.send(404,{'error':'Unknown route'})
             cutoff=parse_qs(url.query).get('date',[self.server.snapshot])[0]
-            targets,curve=tracking(db,cutoff)
-            self.send(200,dict(targets=targets,curve=curve,date=cutoff,snapshot=self.server.snapshot,mode='OpenAI' if os.getenv('OPENAI_API_KEY') else 'Offline sampler',
-                audit=rows(db,'select * from decision order by id desc limit 60'),pending=db.execute('select count(*) from calendar_queue where revision>synced').fetchone()[0],
-                sessions=calendar_sessions(db,int(cutoff[:4])),
-                plans=rows(db,"select * from plan where cutoff=? and state='offered' order by score desc limit 12",(cutoff,))))
+            review = date.fromisoformat(cutoff)
+            cutoff = review.isoformat()
+            snapshot = date.fromisoformat(self.server.snapshot)
+            with db:
+                db.execute('begin')
+                projection, forecast_error = None, None
+                try:
+                    if getattr(self.server, 'preview', False):
+                        raise ForecastUnavailable('Open the local app for Moirai forecasts and redistribution.')
+                    projection = project(db, review, snapshot)
+                except ForecastUnavailable as err:
+                    forecast_error = str(err)
+                targets,curve=tracking(db,cutoff,projection,observed_only=projection is None)
+                payload = dict(targets=targets,curve=curve,date=cutoff,snapshot=self.server.snapshot,
+                    forecast=projection.metadata if projection else None,forecast_error=forecast_error,
+                    mode='OpenAI' if os.getenv('OPENAI_API_KEY') else 'Offline sampler',
+                    audit=rows(db,'select * from decision order by id desc limit 60'),
+                    pending=db.execute('select count(*) from calendar_queue where revision>synced').fetchone()[0],
+                    sessions=calendar_sessions(db,review.year),
+                    plans=rows(db,"select * from plan where cutoff=? and state='offered' and forecast_key=? order by score desc limit 12",
+                               (cutoff,projection.key)) if projection else [])
+            self.send(200,payload)
         except ValueError as err:self.send(400,{'error':str(err)})
         finally:db.close()
     def forecast_or_trainee_action(self, user):
@@ -175,17 +208,18 @@ class Handler(BaseHTTPRequestHandler):
                         raise ValueError('Choose a review date.')
                     driver = body.get('driver')
                 review = date.fromisoformat(review)
+                snapshot = date.fromisoformat(self.server.snapshot)
                 if route == '/api/moirai-message':
-                    from moirai_forecast import compare
                     with db:
                         db.execute('begin')
-                        evidence = compare(db, review, date.fromisoformat(self.server.snapshot))
+                        evidence = compare(db, review, snapshot)
                 else:
                     if type(driver) is not int:
                         raise ValueError('Select a trainee.')
                     with db:
                         db.execute('begin')
-                        targets, _ = tracking(db, review.isoformat())
+                        projection = project(db, review, snapshot)
+                        targets, _ = tracking(db, review.isoformat(), projection)
                     evidence = [row for row in targets if row['driver_id'] == driver]
             from forecast_messages import moirai_message, trainee_message
             result = moirai_message(evidence) if route == '/api/moirai-message' else trainee_message(evidence, review.isoformat())
@@ -203,15 +237,18 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(503, {'error': str(err)})
 
     def do_POST(self):
-        if self.headers.get('Content-Type')!='application/json' or self.headers.get('Origin') not in (None,f'http://127.0.0.1:{self.server.server_port}',f'http://localhost:{self.server.server_port}'):
-            return self.send(403,{'error':'Local JSON requests only'})
+        origin = getattr(self.server, 'origin', None)
+        port = self.server.server_port
+        allowed = (origin,) if origin else (None,f'http://127.0.0.1:{port}',f'http://localhost:{port}')
+        if self.headers.get('Content-Type')!='application/json' or self.headers.get('Origin') not in allowed:
+            return self.send(403,{'error':'Same-site JSON requests only'})
         if self.path=='/auth/password':return self.password_login()
         user=self.identity()
         if not user:return self.send(401,{'error':'Sign in required'})
         if self.path=='/auth/logout':
             with closing(connect(self.server.db_path)) as db, db:
                 db.execute('delete from login_session where key=?',(auth.digest(auth.cookie(self.headers,'training_session')),))
-            return self.redirect('/','training_session','',0)
+            return self.redirect('/','',0)
         if self.path in ('/api/trainee/calendar-sync', '/api/forecast-message', '/api/moirai-message'):
             return self.forecast_or_trainee_action(user)
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})
@@ -224,16 +261,16 @@ class Handler(BaseHTTPRequestHandler):
             if self.path=='/api/plan':
                 cutoff=body['date']
                 if cutoff<self.server.snapshot:raise ValueError('Choose the snapshot date or later to plan.')
-                result=propose(db,cutoff,body.get('n',6))
+                result=propose(db,cutoff,body.get('n',6),self.server.snapshot)
             elif self.path=='/api/accept':
-                accept(db,body['id']); result={'accepted':True}
+                accept(db,body['id'],self.server.snapshot); result={'accepted':True}
             elif self.path=='/api/sync':result={'synced':publish(db)}
             else:raise ValueError('Unknown route')
             db.commit();self.send(200,result)
         except Exception as err:
             db.rollback()
             with db:audit(db,'request_failed',dict(route=self.path,reason=str(err)))
-            self.send(400,{'error':str(err)})
+            self.send(503 if isinstance(err, ForecastUnavailable) else 400,{'error':str(err)})
         finally:db.close()
 
 if __name__=='__main__':

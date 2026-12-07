@@ -35,7 +35,7 @@ def validate_schedule(db):
     if problems:
         raise ValueError(problems[0])
 
-def generate(path, year, years, seed, as_of):
+def generate(path, year, years, seed, as_of, *, demo_logins=True):
     rng = random.Random(seed)
     first = date(year, 1, 1)
     last = date(year + years - 1, 12, 31)
@@ -83,14 +83,16 @@ def generate(path, year, years, seed, as_of):
             day+=timedelta(days=1)
         validate_schedule(db)
 
-        from logins import sync_logins
-        new_logins = sync_logins(db)
+        if demo_logins:
+            from logins import sync_logins
+            new_logins = sync_logins(db)
         db.commit()
         db.close()
         import os
         os.link(stage,path)
-        from logins import export_csv, ADMIN_USER, ADMIN_PASSWORD
-        export_csv(path.with_suffix('.logins.csv'), [(ADMIN_USER, ADMIN_PASSWORD, 'admin', '')] + new_logins)
+        if demo_logins:
+            from logins import export_csv, ADMIN_USER, ADMIN_PASSWORD
+            export_csv(path.with_suffix('.logins.csv'), [(ADMIN_USER, ADMIN_PASSWORD, 'admin', '')] + new_logins)
         
 
 if __name__=='__main__':

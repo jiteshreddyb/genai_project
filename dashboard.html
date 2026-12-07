@@ -79,7 +79,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 <training-calendar id="calendar" planning></training-calendar></section>
 <section class="card"><h2>Annual progress</h2><div id="actual" class="stat"></div><p id="risk"></p><svg id="chart" viewBox="0 0 480 160" role="img" aria-label="Cumulative actual and annual target hours"></svg><small>January → December · Blue = actual · Dashed slate = target pace</small></section>
 <section class="card"><h2>Driver progress</h2><div class="scroll table-scroll" id="drivers"></div></section>
-<section class="card"><h2>Decision history</h2><div class="scroll table-scroll" id="audit"></div></section></div><div id="redisPanel" hidden><section class="card"><h2>Redistribution planner</h2><p id="plannerRisk"></p><p>Sample alternative schedules for drivers at risk. Each candidate is checked for capacity, driver availability, trainer availability and shift rest buffers. Approval updates the roster and queues the affected calendar events.</p><label>Samples <input id="n" type="number" value="6" min="1" max="24" style="width:68px"></label><button id="generate">Generate options</button><p id="queue"></p><button id="sync" class="outline-button">Sync approved changes to Google</button></section>
+<section class="card"><h2>Decision history</h2><div class="scroll table-scroll" id="audit"></div></section></div><div id="redisPanel" hidden><section class="card"><h2>Redistribution planner</h2><p id="plannerRisk" role="status"></p><p>Sample alternative schedules for drivers at risk. Each candidate is checked for capacity, driver availability, trainer availability and shift rest buffers. Approval updates the roster and queues the affected calendar events.</p><label>Samples <input id="n" type="number" value="6" min="1" max="24" style="width:68px"></label><button id="generate" disabled>Generate options</button><p id="queue"></p><button id="sync" class="outline-button">Sync approved changes to Google</button></section>
 <section class="card"><h2>Trainer alerts &amp; ranked options</h2><div id="plans"></div></section>
 <section class="card"><h2>Latest sampling run</h2><div id="validation" class="table-scroll"></div></section></div><div id="trackingPanel" hidden>
 <section class="card"><h2>Monthly training hours across both years</h2>
@@ -145,11 +145,12 @@ function renderTracking(){
  const s=trackingState;
  el('traineeDraftStatus').textContent='';
  el('traineeDraftText').textContent='';
- el('traineeDraftPanel').hidden=document.body.hasAttribute('data-preview')||!el('driverFilter').value;
+ el('traineeDraftPanel').hidden=!s.forecast||!el('driverFilter').value;
  const rows=s.targets.filter(r=>(!el('driverFilter').value||r.driver_id==el('driverFilter').value)&&(!el('courseFilter').value||r.course_id==el('courseFilter').value));
  if(!rows.length||!rows[0].curve){el('modelNote').textContent='Restart the updated Python server to load tracking curves.';return}
- const total=k=>rows.reduce((n,r)=>n+r[k],0),hours=n=>Number(n.toFixed(1)).toLocaleString();
- el('trackingMetrics').innerHTML=[['Annual target',total('hours')],['Completed',total('actual')],['Year-end forecast',total('forecast')],['Uncovered target hours',total('gap')]].map(([l,v])=>'<div>'+l+'<strong>'+hours(v)+' h</strong></div>').join('');
+ const total=k=>rows.some(r=>r[k]===null)?null:rows.reduce((n,r)=>n+r[k],0);
+ const hours=n=>n===null?'—':Number(n.toFixed(1)).toLocaleString();
+ el('trackingMetrics').innerHTML=[['Annual target',total('hours')],['Completed',total('actual')],['Moirai year-end forecast',total('forecast')],['Projected shortfall',total('gap')]].map(([l,v])=>'<div>'+l+'<strong>'+hours(v)+(v===null?'':' h')+'</strong></div>').join('');
  const points=s.curve.map((p,i)=>Object.fromEntries(['target','actual','forecast'].map(k=>[k,rows[0].curve[i][k]===null?null:rows.reduce((n,r)=>n+r.curve[i][k],0)])));
  const peak=Math.max(1,...points.flatMap(p=>Object.values(p))),base=Date.parse(s.curve[0].day),span=Date.parse(s.curve.at(-1).day)-base;
  const x=i=>54+640*(Date.parse(s.curve[i].day)-base)/span,y=v=>190-165*v/peak;
@@ -162,14 +163,17 @@ function renderTracking(){
  const pts=points.map((p,i)=>p[k]===null?'':x(i)+','+y(p[k])).filter(Boolean);
  svg+='<polyline class="chart-'+k+'" fill="none" stroke-width="3" stroke-dasharray="'+dash+'" points="'+pts.join(' ')+'"/>'}
  el('trend').innerHTML=svg;
- el('modelNote').textContent='At the start of '+s.date+', forecast hours equal completed hours plus remaining booked hours weighted by attendance over the preceding 90 days, including the prior year when available. The rate starts at 2/3 when there are no observations. Attendance data is a snapshot from '+s.snapshot+'.';
- el('shortfalls').innerHTML=table(['Driver','Course','Target h','Completed h','Forecast h','Gap h','Outlook'],rows.sort((a,b)=>b.gap-a.gap).map(r=>[r.name,r.title,r.hours,r.actual,hours(r.forecast),hours(r.gap),r.gap>0?'At risk':'On track']));
+ el('modelNote').textContent=s.forecast
+   ? s.forecast.variant+' Moirai forecast from '+s.forecast.anchor+'. Booked hours use the team’s median attendance for their week. Beyond week four, the projection carries forward the week-four rate.'+(s.forecast.note?' '+s.forecast.note:'')
+   : s.forecast_error;
+ el('shortfalls').innerHTML=table(['Driver','Course','Target h','Completed h','Moirai forecast h','Gap h','Outlook'],rows.sort((a,b)=>b.gap-a.gap).map(r=>[r.name,r.title,r.hours,r.actual,hours(r.forecast),hours(r.gap),r.gap===null?'Forecast unavailable':r.gap>0?'At risk':'On track']));
 }
-async function load(){let d=el('date').value;const s=await api('/api/state'+(d?'?date='+d:''));trackingFilters(s);el('date').value=s.date;el('snapshot').textContent='Attendance snapshot '+s.snapshot;el('mode').textContent=s.mode;const t=s.targets, sum=k=>t.reduce((a,b)=>a+b[k],0);el('actual').textContent=sum('actual')+' / '+sum('hours')+' hours';el('risk').textContent=new Set(t.filter(x=>x.gap>0).map(x=>x.driver_id)).size+' drivers below forecast target · '+sum('gap').toFixed(1)+' projected missing hours';
+async function load(){let d=el('date').value;const s=await api('/api/state'+(d?'?date='+d:''));if(d!==el('date').value)return;trackingFilters(s);el('date').value=s.date;el('snapshot').textContent='Attendance snapshot '+s.snapshot;el('mode').textContent=s.mode;const t=s.targets, sum=k=>t.reduce((a,b)=>a+b[k],0);el('actual').textContent=sum('actual')+' / '+sum('hours')+' hours';el('risk').textContent=s.forecast?new Set(t.filter(x=>x.gap>0).map(x=>x.driver_id)).size+' drivers below Moirai forecast target · '+sum('gap').toFixed(1)+' projected missing hours':s.forecast_error;
+el('generate').disabled=!s.forecast||s.date<s.snapshot;
 const pt=(i,v)=> (8+464*(Date.parse(s.curve[i].day)-Date.parse(s.curve[0].day))/(Date.parse(s.curve.at(-1).day)-Date.parse(s.curve[0].day)))+','+(149-137*v/Math.max(sum('hours'),sum('actual'),1));el('chart').innerHTML=['target','actual'].map(k=>'<polyline class="chart-'+k+'" fill="none" stroke-width="3" '+(k==='target'?'stroke-dasharray="5 5"':'')+' points="'+s.curve.map((p,i)=>p[k]==null?'':pt(i,p[k])).join(' ')+'"/>').join('');
-el('drivers').innerHTML=table(['Driver','Course','Target h','Actual h','Booked h','Forecast h','Gap h'],t.sort((a,b)=>b.gap-a.gap).map(r=>[r.name,r.title,r.hours,r.actual,r.booked,r.forecast,r.gap]));
-el('plannerRisk').textContent=el('risk').textContent+' · '+s.mode;
-const last=s.audit.find(r=>['ranked','no_options'].includes(r.kind)&&JSON.parse(r.detail).cutoff===s.date);
+el('drivers').innerHTML=table(['Driver','Course','Target h','Actual h','Booked h','Moirai forecast h','Gap h'],t.sort((a,b)=>b.gap-a.gap).map(r=>[r.name,r.title,r.hours,r.actual,r.booked,r.forecast??'—',r.gap??'—']));
+el('plannerRisk').textContent=s.date<s.snapshot?'Select the attendance snapshot or a later review date to generate plans.':el('risk').textContent+' · '+s.mode;
+const last=s.forecast&&s.audit.find(r=>['ranked','no_options'].includes(r.kind)&&JSON.parse(r.detail).cutoff===s.date&&JSON.parse(r.detail).forecast);
 if(last){const detail=JSON.parse(last.detail);el('validation').innerHTML=detail.results?.length?table(['Candidate','Result','Score or reason'],detail.results.map((r,i)=>[i+1,r.status,r.reason??r.score])):last.kind==='no_options'?'No eligible changes for this review date.':'See ranked options and decision history.'}else el('validation').textContent='Generate options to see validation results.';
 el('queue').textContent=s.pending+' calendar events awaiting sync';el('sync').disabled=!s.pending;el('plans').innerHTML=s.plans.map((p,i)=>'<article><b>Option '+(i+1)+' · Score '+esc(p.score)+'</b><p>'+esc(p.alert)+'</p><ul>'+JSON.parse(p.actions).map(a=>{let d=t.find(r=>r.driver_id===a.driver),slot=s.sessions.find(r=>r.id===a.slot);return '<li>'+esc(d.name)+' — '+esc(slot?((a.from?'move from #'+a.from+' to ':'book ')+'#'+slot.id+', '+slot.title+', '+slot.start):('reserve '+t.find(r=>r.course_id===a.course).title+', trainer #'+a.trainer+', '+a.start))+'</li>'}).join('')+'</ul><button data-accept="'+esc(p.id)+'">Accept option</button></article>').join('')||'Generate options to review proposed changes.';
 el('audit').innerHTML=s.audit.map(r=>'<details><summary>'+esc(r.ts+' UTC · '+r.kind)+'</summary><pre>'+esc(JSON.stringify(JSON.parse(r.detail),null,2))+'</pre></details>').join('')||'No decisions recorded yet.'}
@@ -310,7 +314,7 @@ preview();
 el('generate').onclick=()=>run(async()=>{el('generate').disabled=true;message('Sampling and validating schedules…');try{const p=await api('/api/plan',{date:el('date').value,n:Number(el('n').value)});await load();message(p.length+' valid options from this run.')}finally{el('generate').disabled=false}});
 el('plans').onclick=e=>{if(e.target.dataset.accept)run(async()=>{await api('/api/accept',{id:e.target.dataset.accept});await Promise.all([load(),loadCalendar()]);message('Accepted. Calendar changes queued.')})};
 el('sync').onclick=()=>run(async()=>{const r=await api('/api/sync',{});await load();message(r.synced+' events synced.')});
-el('date').onchange=()=>{clearMoirai();run(load)};run(load);run(loadCalendar);
+el('date').onchange=()=>{el('generate').disabled=true;el('plans').replaceChildren();clearMoirai();run(load)};run(load);run(loadCalendar);
 </script>
 </body>
 </html>

@@ -17,7 +17,7 @@ def connect(path):
 def init(db):
     db.executescript("""
     CREATE TABLE IF NOT EXISTS decision(id INTEGER PRIMARY KEY,ts TEXT DEFAULT CURRENT_TIMESTAMP,kind TEXT,detail TEXT);
-    CREATE TABLE IF NOT EXISTS plan(id TEXT PRIMARY KEY,cutoff TEXT,actions TEXT,score REAL,alert TEXT,state TEXT DEFAULT 'offered');
+    CREATE TABLE IF NOT EXISTS plan(id TEXT PRIMARY KEY,cutoff TEXT,actions TEXT,score REAL,alert TEXT,state TEXT DEFAULT 'offered',forecast_key TEXT);
     CREATE TABLE IF NOT EXISTS burden(driver_id INTEGER REFERENCES driver,year INTEGER,plan_id TEXT REFERENCES plan);
     CREATE TABLE IF NOT EXISTS calendar_queue(session_id INTEGER PRIMARY KEY REFERENCES session,revision INTEGER DEFAULT 1,synced INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS trainee_calendar_event(
@@ -26,6 +26,10 @@ def init(db):
         PRIMARY KEY(driver_id,calendar_id,session_id));
     CREATE TABLE IF NOT EXISTS setting(key TEXT PRIMARY KEY,value TEXT);
     """)
+    with db:
+        db.execute('begin immediate')
+        if 'forecast_key' not in {column['name'] for column in db.execute('pragma table_info(plan)')}:
+            db.execute('alter table plan add column forecast_key TEXT')
     if not db.execute("select 1 from setting where key='namespace'").fetchone():
         with db:
             db.execute("insert into setting values('namespace',?)",(uuid.uuid4().hex,))
@@ -72,7 +76,7 @@ def calendar_series(db, snapshot):
                                booked=observed.get('booked', 0)))
     return series
 
-def tracking(db,cutoff):
+def tracking(db,cutoff,projection=None, *, observed_only=False):
     review=date.fromisoformat(cutoff)
     year=review.year
     start=date(year,1,1)
@@ -88,26 +92,35 @@ def tracking(db,cutoff):
     curves=[dict(day=d.isoformat(),target=0,actual=0 if d.isoformat()<=cutoff else None) for d in dates]
     snapshot_row=db.execute("select value from setting where key='snapshot'").fetchone()
     snapshot=snapshot_row[0] if snapshot_row else '2026-11-26'
+    # Include unobserved bookings after the snapshot in later Moirai year-end outlooks.
+    observation_cutoff = min(cutoff, snapshot) if projection or observed_only else cutoff
     for t in targets:
         hist=history[t['driver_id'],t['course_id']]
-        past=[r for r in hist if start.isoformat()<=r['day']<cutoff and r['status']=='present']
+        past=[r for r in hist if start.isoformat()<=r['day']<observation_cutoff and r['status']=='present']
         observed=[r for r in hist if recent<=r['day']<cutoff and r['status'] in ('present','absent','cancelled')]
         rate=(2+sum(r['status']=='present' for r in observed))/(3+len(observed))
         # At historical cutoffs later outcomes are hidden; the recorded roster approximates advance bookings.
-        remaining=[r for r in hist if r['day']>=cutoff and (cutoff<snapshot or r['status']=='booked')]
+        remaining=[r for r in hist if r['day']>=max(start.isoformat(), observation_cutoff)
+                   and (cutoff<snapshot or r['status']=='booked')]
         booked=sum(r['hours'] for r in remaining)
         actual=sum(r['hours'] for r in past)
-        predicted=actual+rate*booked
-        t.update(actual=actual,booked=booked,rate=rate,forecast=round(predicted,2),gap=round(max(0,t['hours']-predicted),2))
+        expected = [(r['day'], r['hours'] * (projection.rate_on(r['day']) if projection else rate))
+                    for r in remaining] if not observed_only else []
+        predicted=actual+sum(hours for _, hours in expected)
+        t.update(actual=actual,booked=booked,
+                 rate=None if observed_only else (projection.rate_on(cutoff) if projection else rate),
+                 forecast=None if observed_only else round(predicted,2),
+                 gap=None if observed_only else round(max(0,t['hours']-predicted),2))
         t['curve']=[]
         for pt,d in zip(curves,dates):
             day=d.isoformat()
             pace=t['hours']*(d-start).days/(end-start).days
-            earned=sum(r['hours'] for r in past if r['day']<day) if day<=cutoff else None
-            forecast=actual+rate*sum(r['hours'] for r in remaining if r['day']<day) if day>=cutoff else None
+            earned=sum(r['hours'] for r in past if r['day']<day) if day<=observation_cutoff else None
+            forecast=actual+sum(hours for booked_day, hours in expected if booked_day<day) if not observed_only and day>=observation_cutoff else None
             t['curve'].append(dict(target=pace,actual=earned,forecast=forecast))
             pt['target']+=pace
             if earned is not None:pt['actual']+=earned
+            else:pt['actual']=None
     return targets,curves
 
 class Invalid(ValueError): pass
@@ -178,7 +191,7 @@ def apply_action(db,a,cutoff):
     db.execute("insert into attendance values(?,?,'booked') on conflict(driver_id,session_id) do update set status='booked'",(d,sid))
     return sid
 
-def evaluate(db,actions,cutoff,targets,commit_id=None):
+def evaluate(db,actions,cutoff,targets,commit_id=None, *, projection=None):
     require(isinstance(actions,list) and 1<=len(actions)<=8,'Plan must contain 1–8 actions')
     lookup={(r['driver_id'],r['course_id']):r for r in targets}
     seen=set(); touched=set(); gain=0; moves=0
@@ -186,13 +199,20 @@ def evaluate(db,actions,cutoff,targets,commit_id=None):
     for a in actions:
         require(isinstance(a,dict),'Malformed action')
         sid=apply_action(db,a,cutoff)
-        k,h=db.execute('select course_id,(unixepoch(end)-unixepoch(start))/3600.0 from session where id=?',(sid,)).fetchone()
+        k,h,day=db.execute('select course_id,(unixepoch(end)-unixepoch(start))/3600.0,date(start) from session where id=?',(sid,)).fetchone()
         t=lookup.get((a['driver'],k))
         require(t and t['gap']>0,'No forecast shortfall')
         require(a['driver'] not in seen,'Repeated driver in proposal')
         seen.add(a['driver']); touched.add(sid)
-        if 'from' in a: moves+=1; touched.add(a['from'])
-        else: gain+=min(t['gap'],h*t['rate'])
+        recovered = h * (projection.rate_on(day) if projection else t['rate'])
+        if 'from' in a:
+            moves+=1
+            touched.add(a['from'])
+            if not projection:
+                continue
+            old_day,old_hours=db.execute('select date(start),(unixepoch(end)-unixepoch(start))/3600.0 from session where id=?',(a['from'],)).fetchone()
+            recovered -= old_hours * projection.rate_on(old_day)
+        gain+=min(t['gap'],recovered)
     drivers=rows(db,'select d.*,count(b.plan_id) n from driver d left join burden b on d.id=b.driver_id and b.year=? group by d.id',(int(cutoff[:4]),))
     disparity=0
     for field in ('shift_group','nationality'):

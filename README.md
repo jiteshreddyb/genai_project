@@ -1,18 +1,22 @@
 # Dynamic Training Efficiency & Smart Calendar Optimiser
 
-Run this local trainer workbench with Python 3.10+ and SQLite 3.38+ (Python's bundled sqlite3). The dashboard uses the standard library. Regenerating a roster or retraining its VAE requires NumPy (tested with 2.3.1). The supplied baseline covers January 1, 2026 through December 31, 2027, with 40 synthetic drivers, four qualified trainers, two courses and 192 scheduled sessions. Recorded outcomes stop at the November 26, 2026 snapshot. Future attendance is unknown.
+Run the local trainer workbench with Python 3.11, SQLite 3.38+, and the dependencies in `requirements-moirai.txt`. Moirai 2.0 drives the attendance forecast, year-end shortfall estimates, forecast messages, and redistribution scoring. The bundled scenario covers January 1, 2026 through December 31, 2027, with 40 synthetic drivers, four qualified trainers, two courses and 192 scheduled sessions. Recorded outcomes stop at the November 26, 2026 snapshot.
 
 ## Run the demonstration
 
-From a fresh checkout, install dependencies and generate the default local database. If you already have a local database, start with the final command to keep your data.
+Activate the Moirai environment. Generate the default database only if it is missing.
 
 ```sh
-python3 -m pip install -r requirements.txt
-python3 simulate.py dual_vae_scenario.sqlite --year 2026 --years 2 --seed 42 --as-of 2026-11-26
-python3 app.py
+python3.11 -m venv .venv-moirai
+. .venv-moirai/bin/activate
+python -m pip install -r requirements-moirai.txt
+test -f dual_vae_scenario.sqlite || python simulate.py dual_vae_scenario.sqlite --year 2026 --years 2 --seed 42 --as-of 2026-11-26
+python app.py
 ```
 
 Open http://127.0.0.1:8765. Review the driver progress table, leave the review date at November 26, 2026, and select **Generate options**. Compare projected hours recovered, burden differences and specific driver changes. **Accept option** commits a single plan and queues calendar updates. **Sync approved changes to Google** publishes the affected sessions. Alerts appear in the trainer dashboard. The server uses the local database file for persistence. To run a disposable demonstration, copy vae_scenario.sqlite and use `python3 app.py --db demo.sqlite`.
+
+The first forecast downloads the Salesforce checkpoint. If the model is unavailable or the scenario lacks sufficient attendance history, the dashboard shows booked hours and observed progress. Forecast messages and planning become available once a Moirai forecast can be made. The offline sampler can generate plans without an OpenAI key while still using Moirai for scoring.
 
 ## Generate and replay a new scenario
 
@@ -47,7 +51,7 @@ Open **Training calendar** to browse the saved schedule by month or year. Select
 
 **Tracking Engine** shows monthly completed hours, scheduled hours and target pace across the full scenario. Completed hours stop at the attendance snapshot. Annual targets reset in January, while the rolling 90-day attendance estimate can use observations from the previous year.
 
-The selected review date is the beginning of the day. Actual hours come from earlier present records. The target curve accrues linearly across the year. For each driver-course pair, the forecast weights remaining booked hours by attendance probability from the previous 90 days: (present outcomes + 2) / (observed outcomes + 3). Predicted year-end hours equal actual hours plus expected future hours. A positive difference between target and forecast triggers risk. This is an interpretable synthetic baseline. Historical views approximate bookings using the recorded roster because booking creation timestamps are unavailable. Later review dates do not simulate additional observed attendance.
+The selected review date is the beginning of the day. Observed hours are capped at the attendance snapshot. Moirai uses up to the review date or snapshot, whichever comes first, and needs 16 weekly bins with at least four observed weeks. Its four pooled weekly P50 rates weight individual booked hours by session date. The fourth weekly rate is carried forward as an explicit assumption for bookings beyond the model horizon. Predicted year-end hours equal completed hours plus these expected booked hours. Training targets accrue linearly across the year, and a positive difference between the full target and predicted completion flags risk. Historical views approximate bookings using the recorded roster because booking creation timestamps are unavailable.
 
 ### Forecast messages
 
@@ -57,7 +61,7 @@ Set `OPENAI_API_KEY` in the local app environment to enable LLM-assisted drafts.
 
 Candidates can book a spare seat, shift an existing booking into a less occupied class, or create a two-hour session in a qualified trainer's unused window. On first launch the application adds synthetic Wednesday reserve availability. Every trial uses a rollback savepoint. Validators resolve database IDs and enforce year, course, capacity, trainer availability, trainer and driver overlap constraints, and a two-hour buffer around driver shifts. A move must reduce the occupancy difference. One driver can receive at most one change per candidate. Approval revalidates the plan inside a SQLite write transaction.
 
-The fairness metric is the difference between the highest and lowest **accepted changes per roster member** in each shift group and nationality group, including the candidate. Each year's burden is tracked separately. A maximum gap of 0.25 is a configurable research assumption in engine.py. The score equals expected recovered hours + 0.30 × balancing moves − 0.15 × added sessions − maximum burden gap. These weights and the disparity limit are design choices. They measure allocation burden, not equality of outcomes. The bounded search samples alternatives and has no global optimality guarantee.
+The fairness metric is the difference between the highest and lowest **accepted changes per roster member** in each shift group and nationality group, including the candidate. Each year's burden is tracked separately. A maximum gap of 0.25 is a configurable research assumption in engine.py. The score equals Moirai-projected net hours recovered + 0.30 × balancing moves − 0.15 × added sessions − maximum burden gap. A moved booking contributes the destination's expected hours minus the source's expected hours. Approval reconfirms the Moirai rates used to score the draft, so plans created before this update need to be generated again.
 
 ## Verification and audit
 
@@ -105,26 +109,36 @@ Admins access all four dashboard tabs, approve plans and manage calendar sync. T
 
 ## Moirai 2.0 attendance forecasting
 
-In the local admin dashboard, open **Tracking Engine → Moirai 2.0 attendance forecast**. Set a review date on or before the attendance snapshot, then select **Compare forecasts**. The comparison covers four consecutive seven-day periods from that date. Moirai sees 16 weeks of pooled attendance history. Weeks without observations are masked. The table shows P10, P50, and P90 attendance rates and projects training hours by multiplying upcoming booked hours by the P50 rate. The planner keeps using its existing driver-course baseline.
+In the local admin dashboard, open **Tracking Engine → Moirai 2.0 attendance forecast**. Set a review date on or before the attendance snapshot, then select **Compare forecasts**. The four-week comparison shows P10, P50, and P90 attendance rates alongside projected hours from the rolling attendance baseline. Weeks without observations are masked in the Moirai input. The baseline is retained for comparison and evaluation.
 
-Use a separate Python 3.11 environment because Uni2TS pins older NumPy and PyTorch versions. The first forecast or fine-tuning run downloads the public Salesforce checkpoint. These commands assume the bundled SQLite scenario exists. To recreate it, follow the generation command at the top of this README using the regular app environment.
-
-```sh
-python3.11 -m venv .venv-moirai
-. .venv-moirai/bin/activate
-python -m pip install -r requirements-moirai.txt
-python app.py
-```
-
-For a fine-tuned run, stop the local app and train the pretrained output head. The transformer stays frozen. Training uses quantile pinball loss and selects the best checkpoint using chronological validation. The command reports attendance-rate MAE and completed-hours MAE on the held-out interval for the pooled rolling baseline, zero-shot Moirai, and the fine-tuned head.
+For a fine-tuned run, stop the local app and train the pretrained output head in the Moirai environment. The transformer stays frozen. Training uses quantile pinball loss and selects the best checkpoint using chronological validation. The command reports attendance-rate MAE and completed-hours MAE on the held-out interval for the pooled rolling baseline, zero-shot Moirai, and the fine-tuned head.
 
 ```sh
 python train_moirai.py --db dual_vae_scenario.sqlite --snapshot 2026-11-26
 MOIRAI_HEAD=moirai_checkpoints/attendance.safetensors python app.py
 ```
 
-Checkpoints are saved locally. When a selected review predates the training and validation cutoff recorded in the checkpoint, the app uses zero-shot forecasts to avoid leaking later observations. This is a small synthetic-data experiment. The Vercel demo uses the existing baseline. The [checkpoint model card](https://huggingface.co/Salesforce/moirai-2.0-R-small) lists the weights under CC BY-NC 4.0.
+Checkpoints are saved locally. When the forecast's attendance cutoff predates the training and validation cutoff, the app uses zero-shot forecasts to avoid leaking later observations. The [checkpoint model card](https://huggingface.co/Salesforce/moirai-2.0-R-small) lists the weights under CC BY-NC 4.0.
 
 ## Hosted synthetic preview
 
-Open https://driver-training-optimiser.vercel.app and choose a role. The hosted preview generates a fresh seed-42 SQLite scenario in temporary function storage. Changes can reset when Vercel moves requests between instances. Role selection applies only to demo data. Use the local app for password sign-in, calendar sync, and forecast drafts.
+The Vercel preview generates a seed-42 SQLite scenario in temporary storage and provides role, VAE, calendar, and observed tracking views. The local app runs Moirai, generates and approves redistribution plans, drafts forecast messages, and syncs to Google Calendar.
+
+## Full deployment on f437.xyz
+
+Deploy one Docker web service from this directory, with a persistent volume writable at `/data` and `/healthz` as the health check. The image exposes the deployment platform's `PORT` (10000 by default). The database and downloaded Moirai weights are stored on the volume. Set `TRAINING_ADMIN_PASSWORD` to a strong password of at least 16 characters in the host's secret settings. The image initializes a synthetic database on first boot. It bootstraps just the administrator account, then keeps the trainer and trainee accounts that you provision on the volume. Set the Google Calendar settings and `OPENAI_API_KEY` on the service when you need live sync and LLM-assisted drafts.
+
+| Address | Workspace |
+| --- | --- |
+| `admin.f437.xyz` | Moirai tracking, redistribution, and approval |
+| `trainer.f437.xyz` | Assigned teaching calendar and session rosters |
+| `trainee.f437.xyz` | Own calendar, progress, forecast drafts, and sandbox sync |
+
+Add all three domains to the same deployed service and copy the exact DNS record values it displays into the GoDaddy DNS zone for `f437.xyz`. Check that HTTPS shows the matching login on each address. Each portal requires its corresponding account role, and its session cookie is scoped to that hostname.
+
+Run these inside the deployed service to create or reset individual portal accounts. The numbers are roster IDs. Each command prompts for a password without echoing it.
+
+```sh
+python production.py account trainer 1 trainer1
+python production.py account trainee 1 trainee1
+```

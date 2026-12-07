@@ -1,4 +1,4 @@
-# Separate local Python 3.11 environment for forecasting and head fine-tuning.
+# Local Python 3.11 environment for the Moirai-based workbench and head fine-tuning.
 # Uni2TS 2.0.0 requires NumPy 1.26 and Torch <2.5.
 uni2ts==2.0.0
 huggingface-hub>=0.23,<1

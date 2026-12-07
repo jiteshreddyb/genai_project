@@ -1,10 +1,12 @@
-"""Optional Moirai 2.0 forecasts for pooled weekly attendance."""
+"""Moirai 2.0 forecasts for pooled weekly attendance and planning."""
 from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import lru_cache
+from hashlib import sha256
 import math
 import os
 from pathlib import Path
+from threading import Lock
 
 from engine import tracking
 
@@ -14,6 +16,38 @@ HORIZON = 4
 QUANTILES = (0.1, 0.5, 0.9)
 WEEK = timedelta(days=7)
 INSTALL_HINT = 'Run the local app in the Python 3.11 environment from requirements-moirai.txt.'
+INFERENCE_LOCK = Lock()
+
+
+class ForecastUnavailable(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class Projection:
+    anchor: date
+    quantiles: tuple
+    variant: str
+    trained_through: str | None = None
+    note: str | None = None
+
+    def rates_on(self, day):
+        day = date.fromisoformat(day) if isinstance(day, str) else day
+        week = max(0, (day - self.anchor).days // WEEK.days)
+        return tuple(level[min(week, HORIZON - 1)] for level in self.quantiles)
+
+    def rate_on(self, day):
+        return self.rates_on(day)[1]
+
+    @property
+    def metadata(self):
+        return dict(model=MODEL_ID, variant=self.variant, anchor=self.anchor.isoformat(),
+                    trained_through=self.trained_through, note=self.note)
+
+    @property
+    def key(self):
+        return sha256(repr((MODEL_ID, self.variant, self.anchor, self.quantiles)).encode()).hexdigest()
+
 
 @dataclass(frozen=True)
 class AttendanceWeek:
@@ -121,6 +155,26 @@ def predict_rates(model, week_rates):
         return values.cpu().tolist()
 
 
+@lru_cache(maxsize=32)
+def context_quantiles(model, rates):
+    forecasts = predict_rates(model, [[math.nan if value is None else value for value in rates]])[0]
+    return tuple(tuple(round(value, 6) for value in level) for level in forecasts)
+
+
+def project(db, review, snapshot):
+    anchor = min(review, snapshot)
+    context = attendance_weeks(db, anchor)[-CONTEXT:]
+    if len(context) < CONTEXT or sum(week.observed > 0 for week in context) < 4:
+        raise ForecastUnavailable(f'Moirai needs {CONTEXT} weeks of history with at least four observed weeks.')
+    try:
+        with INFERENCE_LOCK:
+            model, variant, trained_through, note = configured_forecaster(anchor, os.environ.get('MOIRAI_HEAD'))
+            quantiles = context_quantiles(model, tuple(week.rate if week.observed else None for week in context))
+    except (RuntimeError, OSError, ImportError, ValueError) as err:
+        raise ForecastUnavailable(str(err)) from err
+    return Projection(anchor, quantiles, variant, trained_through, note)
+
+
 def future_bookings(db, cutoff, snapshot):
     """Collect the same four weeks of bookings for both forecast methods."""
     rates = {(row['driver_id'], row['course_id']): row['rate']
@@ -138,21 +192,17 @@ def future_bookings(db, cutoff, snapshot):
     return bookings
 
 
-def compare(db, cutoff, snapshot):
+def compare(db, cutoff, snapshot, projection=None):
     if cutoff > snapshot:
         raise ValueError('Choose a review date on or before the attendance snapshot to compare forecasts.')
-    weeks = attendance_weeks(db, cutoff)
-    context = weeks[-CONTEXT:]
-    if len(context) < CONTEXT or sum(week.observed > 0 for week in context) < 4:
-        raise ValueError(f'Moirai needs {CONTEXT} weeks of history with at least four observed weeks.')
+    projection = projection or project(db, cutoff, snapshot)
     bookings = future_bookings(db, cutoff, snapshot)
-    model, variant, trained_through, note = configured_forecaster(cutoff, os.environ.get('MOIRAI_HEAD'))
-    p10, p50, p90 = predict_rates(model, [[week.rate for week in context]])[0]
     forecast = []
     for i, booking in enumerate(bookings):
+        start = cutoff + i * WEEK
+        p10, p50, p90 = projection.rates_on(start)
         forecast.append(dict(
-            start=(cutoff + i * WEEK).isoformat(), p10=p10[i], p50=p50[i], p90=p90[i],
-            **booking, moirai_hours=booking['booked_hours'] * p50[i],
+            start=start.isoformat(), p10=p10, p50=p50, p90=p90,
+            **booking, moirai_hours=booking['booked_hours'] * p50,
         ))
-    return dict(model=MODEL_ID, variant=variant, trained_through=trained_through, note=note,
-                date=cutoff.isoformat(), snapshot=snapshot.isoformat(), weeks=forecast)
+    return dict(projection.metadata, date=cutoff.isoformat(), snapshot=snapshot.isoformat(), weeks=forecast)

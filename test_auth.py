@@ -4,6 +4,7 @@ from io import BytesIO
 import tempfile
 import time
 import unittest
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,6 +12,7 @@ from app import Handler,ROOT
 import auth
 import logins
 from engine import connect, init
+from moirai_forecast import Projection
 
 class Roles(unittest.TestCase):
     def setUp(self):
@@ -42,11 +44,13 @@ class Roles(unittest.TestCase):
             self.assertEqual(self.call('/api/trainee/calendar-sync','trainee','POST',{})[0],200)
             self.assertEqual(sync.call_args.args[1:],(1,'2026-11-26'))
         self.assertEqual(self.call('/api/forecast-message','trainee','POST',{'driver':2})[0],400)
-        with patch.dict('os.environ', {'OPENAI_API_KEY':''}):
+        projection = Projection(date(2026, 11, 26), ((.5,)*4, (.7,)*4, (.9,)*4), 'Zero-shot')
+        with patch.dict('os.environ', {'OPENAI_API_KEY':''}), patch('app.project', return_value=projection):
             code, draft = self.call('/api/forecast-message','trainee','POST',{})
         self.assertEqual(code,200)
         self.assertEqual(draft['trainee'],self.db.execute('select name from driver where id=1').fetchone()[0])
         self.assertIn('2026-11-26',draft['message'])
+        self.assertIn('Moirai', draft['message'])
         self.assertEqual(self.call('/api/moirai-message','trainee','POST',{})[0],403)
     def test_private_endpoints(self):
         self.assertEqual(self.call('/api/state')[0],401)

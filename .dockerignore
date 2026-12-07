@@ -1,0 +1,11 @@
+**
+!*.py
+!*.html
+!*.css
+!*.js
+!*.npz
+!*evaluation.json
+!schema.sql
+!requirements-moirai.txt
+!requirements-hosted.txt
+test_*.py

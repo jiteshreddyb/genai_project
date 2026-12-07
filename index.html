@@ -166,9 +166,14 @@
   const submit = document.getElementById('submit');
   const error = document.getElementById('error');
   const preview = document.body.hasAttribute('data-preview');
-  const admin = !preview && new URLSearchParams(location.search).get('role') === 'admin';
+  const fixedRole = document.body.dataset.role;
+  const admin = !preview && !fixedRole && new URLSearchParams(location.search).get('role') === 'admin';
 
-  if (preview) {
+  if (fixedRole) {
+    adminLink.hidden = true;
+    document.getElementById('roles').hidden = true;
+    document.getElementById('heading').textContent = fixedRole[0].toUpperCase() + fixedRole.slice(1) + ' login';
+  } else if (preview) {
     adminLink.href = '/demo/admin';
     document.getElementById('credentials').hidden = true;
     document.getElementById('preview-note').hidden = false;
@@ -184,7 +189,7 @@
 
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    const role = admin ? 'admin' : form.elements.role.value;
+    const role = fixedRole || (admin ? 'admin' : form.elements.role.value);
     if (preview) {
       location.assign('/demo/' + role);
       return;

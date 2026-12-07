@@ -2,15 +2,18 @@ import json
 import os
 import random
 import uuid
+from datetime import date
 from engine import Invalid,audit,catalog,evaluate,require,tracking
 from integrations import model
+from moirai_forecast import project
 
-def propose(db,cutoff,n):
+def propose(db,cutoff,n,snapshot):
     require(type(n) is int and 1<=n<=24,'Use 1–24 samples')
-    targets,_=tracking(db,cutoff)
+    projection=project(db,date.fromisoformat(cutoff),date.fromisoformat(snapshot))
+    targets,_=tracking(db,cutoff,projection)
     options=catalog(db,cutoff,targets)
     if not options:
-        audit(db,"no_options",dict(cutoff=cutoff,requested=n))
+        audit(db,"no_options",dict(cutoff=cutoff,requested=n,forecast=projection.metadata))
         return []
     rng=random.SystemRandom()
     live=bool(os.getenv('OPENAI_API_KEY'))
@@ -36,7 +39,7 @@ def propose(db,cutoff,n):
                     drivers.add(a['driver']); actions.append(a)
                     if len(actions)>=3:break
             db.execute('savepoint trial')
-            try:metrics=evaluate(db,actions,cutoff,targets)
+            try:metrics=evaluate(db,actions,cutoff,targets,projection=projection)
             finally:
                 db.execute('rollback to trial'); db.execute('release trial')
             signature=json.dumps(sorted(actions,key=lambda a:a['driver']),sort_keys=True)
@@ -48,7 +51,9 @@ def propose(db,cutoff,n):
                 else: trainers.add(db.execute('select trainer_id from session where id=?',(action['slot'],)).fetchone()[0])
                 if 'from' in action: trainers.add(db.execute('select trainer_id from session where id=?',(action['from'],)).fetchone()[0])
             recipients=', '.join(db.execute('select name from trainer where id=?',(t,)).fetchone()[0] for t in sorted(trainers))
-            facts=f"For {recipients}: {len(actions)} driver changes are projected to recover {metrics['expected_hours']:.2f} training hours. The largest group burden gap is {metrics['burden_gap']:.3f} changes per driver."
+            facts=(f"For {recipients}: Moirai projects a net change of {metrics['expected_hours']:+.2f} "
+                   f"training hours across {len(actions)} driver changes. The largest group burden gap "
+                   f"is {metrics['burden_gap']:.3f} changes per driver.")
             alert='Please review this training adjustment. '+facts
             if live:
                 # A bounded language grammar keeps free-text entities and unsupported numerical claims out of alerts.
@@ -57,7 +62,8 @@ def propose(db,cutoff,n):
                 require(isinstance(phrase,dict) and phrase.get('opener') in ('Training shortfall projected.','Some drivers may miss their training target.') and phrase.get('close') in ('Please review the proposed changes.','Please confirm whether these changes can go ahead.'),'Unsupported alert language')
                 alert=phrase['opener']+' '+facts+' '+phrase['close']
             pid=uuid.uuid4().hex
-            db.execute('insert into plan(id,cutoff,actions,score,alert) values(?,?,?,?,?)',(pid,cutoff,json.dumps(actions),metrics['score'],alert))
+            db.execute('insert into plan(id,cutoff,actions,score,alert,forecast_key) values(?,?,?,?,?,?)',
+                       (pid,cutoff,json.dumps(actions),metrics['score'],alert,projection.key))
             valid.append(dict(id=pid,actions=actions,alert=alert,**metrics))
             results.append(dict(status="Valid",score=metrics["score"]))
             feedback.append(metrics)
@@ -71,17 +77,20 @@ def propose(db,cutoff,n):
             audit(db,'provider_error',dict(sample=i,reason=str(err)))
             break
     valid.sort(key=lambda p:-p['score'])
-    audit(db,'ranked',dict(mode=mode,requested=n,cutoff=cutoff,results=results,ordered_ids=[p['id'] for p in valid]))
+    audit(db,'ranked',dict(mode=mode,requested=n,cutoff=cutoff,forecast=projection.metadata,results=results,ordered_ids=[p['id'] for p in valid]))
     return valid
 
-def accept(db,pid):
+def accept(db,pid,snapshot):
     p=db.execute('select * from plan where id=?',(pid,)).fetchone()
     require(p,'Unknown plan')
     if p['state']=='accepted':return
     require(p['state']=='offered','Plan is closed')
-    targets,_=tracking(db,p['cutoff'])
-    metrics=evaluate(db,json.loads(p['actions']),p['cutoff'],targets,pid)
+    require(p['forecast_key'],'This plan predates Moirai. Generate fresh options.')
+    projection=project(db,date.fromisoformat(p['cutoff']),date.fromisoformat(snapshot))
+    require(p['forecast_key']==projection.key,'Moirai forecast changed. Generate fresh options.')
+    targets,_=tracking(db,p['cutoff'],projection)
+    metrics=evaluate(db,json.loads(p['actions']),p['cutoff'],targets,pid,projection=projection)
     require(metrics['score']==p['score'],'Schedule changed. Generate fresh options.')
     db.execute("update plan set state='accepted' where id=?",(pid,))
     db.execute("update plan set state='superseded' where state='offered'")
-    audit(db,'accepted',dict(id=pid,**metrics))
+    audit(db,'accepted',dict(id=pid,forecast=projection.metadata,**metrics))

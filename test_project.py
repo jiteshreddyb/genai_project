@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 import engine
 import integrations
 import planner
+from moirai_forecast import ForecastUnavailable, Projection
 from simulate import generate,ROOT,validate_schedule
 
 class Workflow(unittest.TestCase):
@@ -22,6 +23,7 @@ class Workflow(unittest.TestCase):
         engine.init(self.db);self.day='2026-11-26'
         self.targets,self.curve=engine.tracking(self.db,self.day)
         self.options=engine.catalog(self.db,self.day,self.targets)
+        self.projection = Projection(date.fromisoformat(self.day), ((.5,)*4, (.7,)*4, (.9,)*4), 'Zero-shot')
     def trial(self,actions):
         self.db.execute('savepoint validation_trial')
         try:return engine.evaluate(self.db,actions,self.day,self.targets)
@@ -55,10 +57,17 @@ class Workflow(unittest.TestCase):
         for r in self.targets:self.assertAlmostEqual(r['forecast'],r['actual']+r['rate']*r['booked'],places=2)
     def test_live_protocol_and_calendar_retry(self):
         option=next(a for a in self.options if 'trainer' in a)
-        with patch.dict('os.environ',OPENAI_API_KEY='test'),patch('planner.catalog',return_value=[option]),patch('planner.model',side_effect=[{'indices':[222]},{'indices':[0]},{'opener':'Training shortfall projected.','close':'Please review the proposed changes.'}]):
-            with self.db:valid=planner.propose(self.db,self.day,2)
-        self.assertEqual(len(valid),1)
-        with self.db:planner.accept(self.db,valid[0]['id']);planner.accept(self.db,valid[0]['id'])
+        with patch('planner.project',return_value=self.projection):
+            with patch.dict('os.environ',OPENAI_API_KEY='test'),patch('planner.catalog',return_value=[option]),patch('planner.model',side_effect=[{'indices':[222]},{'indices':[0]},{'opener':'Training shortfall projected.','close':'Please review the proposed changes.'}]):
+                with self.db:valid=planner.propose(self.db,self.day,2,self.day)
+            self.assertEqual(len(valid),1)
+            self.assertIn('Moirai',valid[0]['alert'])
+            changed = Projection(self.projection.anchor, ((.5,)*4, (.8,)*4, (.9,)*4), 'Zero-shot')
+            with patch('planner.project',return_value=changed), self.assertRaisesRegex(engine.Invalid,'forecast changed'), self.db:
+                planner.accept(self.db,valid[0]['id'],self.day)
+            with self.db:
+                planner.accept(self.db,valid[0]['id'],self.day)
+                planner.accept(self.db,valid[0]['id'],self.day)
         self.assertEqual(self.db.execute('select count(*) from burden').fetchone()[0],1)
         with patch.dict('os.environ',GOOGLE_ACCESS_TOKEN='test',GOOGLE_SANDBOX_CALENDAR_ID='sandbox'),patch('integrations.request',side_effect=[HTTPError('mock',409,'exists',{},None),{}]) as api:
             with self.db:self.assertEqual(integrations.publish(self.db),1)
@@ -98,7 +107,7 @@ class Workflow(unittest.TestCase):
         from app import Handler
         from io import BytesIO
         from types import SimpleNamespace
-        def call(method,path,body=None):
+        def call(method,path,body=None,expected=200):
             h=Handler.__new__(Handler)
             h.identity=lambda: {"role":"admin"}
             h.server=SimpleNamespace(db_path=self.path,snapshot=self.day,server_port=8765)
@@ -107,11 +116,15 @@ class Workflow(unittest.TestCase):
             h.rfile=BytesIO(data); response=[]
             h.send=lambda status,value,*args:response.append((status,value))
             getattr(h,'do_'+method)()
-            self.assertEqual(response[0][0],200,response)
+            self.assertEqual(response[0][0],expected,response)
             return response[0][1]
-        with patch.dict('os.environ',OPENAI_API_KEY=''):
+        with patch.dict('os.environ',OPENAI_API_KEY=''), patch('app.project',return_value=self.projection), patch('planner.project',return_value=self.projection):
             self.assertIn(b'Training calendar',call('GET','/'))
-            self.assertEqual(len(call('GET','/api/state')['targets']),80)
+            state=call('GET','/api/state')
+            self.assertEqual(len(state['targets']),80)
+            self.assertEqual(state['forecast']['model'],'Salesforce/moirai-2.0-R-small')
+            for target in state['targets']:
+                self.assertAlmostEqual(target['forecast'],target['actual']+.7*target['booked'],places=2)
             calendar=call('GET','/api/calendar')
             self.assertEqual(calendar['years'],[2026,2027])
             self.assertEqual(len(calendar['series']),24)
@@ -121,6 +134,11 @@ class Workflow(unittest.TestCase):
             self.assertTrue(plans)
             call('POST','/api/accept',{'id':plans[0]['id']})
             self.assertGreater(call('GET','/api/state')['pending'],0)
+        with patch('app.project',side_effect=ForecastUnavailable('Model unavailable')), patch('planner.project',side_effect=ForecastUnavailable('Model unavailable')):
+            state=call('GET','/api/state')
+            self.assertIsNone(state['forecast'])
+            self.assertTrue(all(target['gap'] is None for target in state['targets']))
+            self.assertEqual(call('POST','/api/plan',{'date':self.day,'n':1},503)['error'],'Model unavailable')
     def test_reproducible_simulator(self):
         p=self.path.parent/'new.sqlite';q=self.path.parent/'again.sqlite'
         for dest in [p,q]: generate(dest,2026,2,123,date(2026,11,26))

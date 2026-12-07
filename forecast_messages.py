@@ -37,7 +37,7 @@ def trainee_message(rows, review):
         ['Your current forecast meets your annual training targets.',
          'Based on your current forecast, you are on track for the year.']
     )
-    facts = [f"Year-end outlook as of {review} (rolling attendance estimate):"]
+    facts = [f"Moirai year-end outlook as of {review}:"]
     facts.extend(
         f"{course['course']}: {course['completed']:g} h completed, "
         f"{course['forecast']:g} h projected against a {course['target']:g} h target. "
