@@ -3,6 +3,8 @@ import os
 import random
 import uuid
 from datetime import date
+from time import monotonic
+from typing import TypedDict
 from engine import Invalid,audit,catalog,evaluate,require,tracking
 from integrations import model
 from moirai_forecast import project
@@ -48,92 +50,187 @@ def option_evidence(db, options, targets):
     return evidence
 
 
-def propose(db,cutoff,n,snapshot):
-    require(type(n) is int and 1<=n<=24,'Use 1–24 samples')
-    run_id = uuid.uuid4().hex
-    projection=project(db,date.fromisoformat(cutoff),date.fromisoformat(snapshot))
-    targets,_=tracking(db,cutoff,projection)
-    options=catalog(db,cutoff,targets)
-    if not options:
-        audit(db,"no_options",dict(run_id=run_id,cutoff=cutoff,requested=n,forecast=projection.metadata))
-        return []
-    rng=random.SystemRandom()
-    live=bool(os.getenv('OPENAI_API_KEY'))
-    mode='OpenAI' if live else 'offline sampler'
-    evidence = option_evidence(db, options, targets) if live else {}
-    results=[]; valid=[]; feedback=[]; seen=set()
-    for i in range(n):
-        choices=sample_choices(options,rng)
-        actions=None
+class PlanningState(TypedDict, total=False):
+    results: list[dict]
+    candidates: list[dict]
+    feedback: list
+    actions: list[dict]
+    rejection: str | None
+    provider_error: str | None
+    plans: list[dict]
+
+
+def select_plan(payload, timeout):
+    from langchain_openai import ChatOpenAI
+    from openai import APIError
+    from pydantic import BaseModel, StrictInt
+
+    class Selection(BaseModel):
+        indices: list[StrictInt]
+
+    selector = ChatOpenAI(model=os.getenv('PLANNER_MODEL', 'gpt-4o-mini'), temperature=.4,
+                          timeout=timeout, max_retries=0).with_structured_output(
+                              Selection, method='json_schema', strict=True, include_raw=True)
+    try:
+        response = selector.invoke([
+            ('system', 'Select a training redistribution plan using only the indexed choices. '
+                       'Return one to eight indices with distinct drivers. Prefer expected hours '
+                       'recovered and use prior validation feedback to repair rejected choices.'),
+            ('human', json.dumps(payload)),
+        ])
+    except APIError as exc:
+        raise OSError(type(exc).__name__) from exc
+    parsed = response['parsed']
+    return parsed.model_dump() if parsed else None, response['raw'].usage_metadata
+
+
+def trainer_alert(db, actions, metrics, live, run_id, sample):
+    trainers = set()
+    for action in actions:
+        if 'trainer' in action:
+            trainers.add(action['trainer'])
+        else:
+            trainers.add(db.execute('select trainer_id from session where id=?', (action['slot'],)).fetchone()[0])
+        if 'from' in action:
+            trainers.add(db.execute('select trainer_id from session where id=?', (action['from'],)).fetchone()[0])
+    recipients = ', '.join(db.execute('select name from trainer where id=?', (t,)).fetchone()[0]
+                           for t in sorted(trainers))
+    facts = (f"For {recipients}: Moirai projects a net change of {metrics['expected_hours']:+.2f} "
+             f"training hours across {len(actions)} driver changes. The largest group burden gap "
+             f"is {metrics['burden_gap']:.3f} changes per driver.")
+    if live:
+        openers = ['Training shortfall projected.', 'Some drivers may miss their training target.']
+        closings = ['Please review the schedule change details.', 'Please check the affected training sessions.']
         try:
-            if live:
-                proposal = model(dict(
-                    task='Return {"indices":[...]} selecting 1–8 options with distinct drivers. '
-                         'Use only the supplied choices. Prioritize recovery hours and balance group burden. '
-                         'Avoid repeating previously validated actions.',
-                    strategy=STRATEGIES[i % len(STRATEGIES)],
-                    choices=[dict(index=j, **evidence[tuple(action.items())]) for j, action in enumerate(choices)],
-                    previous_results=feedback[-3:],
-                ))
-                audit(db,'model_selection',dict(run_id=run_id,sample=i,choices=choices,response=proposal))
-                ids=proposal.get('indices') if isinstance(proposal,dict) else None
-                require(isinstance(ids,list) and 1<=len(ids)<=8 and all(type(j) is int and 0<=j<len(choices) for j in ids),'Unknown option reference')
-                actions=[choices[j] for j in ids]
-            else:
-                actions=[]; drivers=set()
-                for a in choices:
-                    if a['driver'] in drivers:continue
-                    drivers.add(a['driver']); actions.append(a)
-                    if len(actions)>=3:break
-            db.execute('savepoint trial')
-            try:metrics=evaluate(db,actions,cutoff,targets,projection=projection)
-            finally:
-                db.execute('rollback to trial'); db.execute('release trial')
-            signature=json.dumps(sorted(actions,key=lambda a:a['driver']),sort_keys=True)
-            require(signature not in seen,'Duplicate plan')
-            seen.add(signature)
-            trainers=set()
-            for action in actions:
-                if 'trainer' in action: trainers.add(action['trainer'])
-                else: trainers.add(db.execute('select trainer_id from session where id=?',(action['slot'],)).fetchone()[0])
-                if 'from' in action: trainers.add(db.execute('select trainer_id from session where id=?',(action['from'],)).fetchone()[0])
-            recipients=', '.join(db.execute('select name from trainer where id=?',(t,)).fetchone()[0] for t in sorted(trainers))
-            facts=(f"For {recipients}: Moirai projects a net change of {metrics['expected_hours']:+.2f} "
-                   f"training hours across {len(actions)} driver changes. The largest group burden gap "
-                   f"is {metrics['burden_gap']:.3f} changes per driver.")
-            alert='Please review this training adjustment. '+facts
-            if live:
-                # A bounded language grammar keeps free-text entities and unsupported numerical claims out of alerts.
-                openers = ['Training shortfall projected.', 'Some drivers may miss their training target.']
-                closings = ['Please review the schedule change details.', 'Please check the affected training sessions.']
-                try:
-                    phrase = model(dict(task='Choose an opener and closing for the trainer alert. Return JSON with opener and close copied from the supplied lists.',
-                                        facts=facts, opener=openers, close=closings))
-                    audit(db, 'model_alert', dict(run_id=run_id, sample=i, response=phrase))
-                    require(isinstance(phrase,dict) and phrase.get('opener') in openers and
-                            phrase.get('close') in closings, 'Unsupported alert language')
-                    alert = phrase['opener'] + ' ' + facts + ' ' + phrase['close']
-                except (OSError, ValueError, KeyError, IndexError, TypeError) as err:
-                    audit(db, 'alert_fallback', dict(run_id=run_id, sample=i, reason=str(err)))
-            pid=uuid.uuid4().hex
-            db.execute('insert into plan(id,cutoff,actions,score,alert,forecast_key) values(?,?,?,?,?,?)',
-                       (pid,cutoff,json.dumps(actions),metrics['score'],alert,projection.key))
-            valid.append(dict(id=pid,actions=actions,alert=alert,**metrics))
-            results.append(dict(status="Valid",score=metrics["score"]))
-            feedback.append(dict(actions=actions, **metrics))
-            audit(db,'candidate_valid',dict(run_id=run_id,sample=i,id=pid,mode=mode,cutoff=cutoff,actions=actions,**metrics))
-        except (Invalid,ValueError,KeyError,IndexError,TypeError) as err:
-            results.append(dict(status="Rejected",reason=str(err)))
-            feedback.append(str(err))
-            audit(db,'candidate_rejected',dict(run_id=run_id,sample=i,mode=mode,actions=actions,reason=str(err)))
+            phrase = model(dict(task='Copy an opener and close from the supplied lists into JSON.',
+                                facts=facts, opener=openers, close=closings))
+            audit(db, 'model_alert', dict(run_id=run_id, sample=sample, response=phrase))
+            require(isinstance(phrase, dict) and phrase.get('opener') in openers and
+                    phrase.get('close') in closings, 'Unsupported alert language')
+            return phrase['opener'] + ' ' + facts + ' ' + phrase['close']
+        except (OSError, ValueError, KeyError, IndexError, TypeError) as err:
+            audit(db, 'alert_fallback', dict(run_id=run_id, sample=sample, reason=str(err)))
+    return 'Please review this training adjustment. ' + facts
+
+
+def propose(db, cutoff, n, snapshot):
+    from langgraph.graph import END, START, StateGraph
+
+    require(type(n) is int and 1 <= n <= 24, 'Use 1–24 samples')
+    run_id = uuid.uuid4().hex
+    started = monotonic()
+    projection = project(db, date.fromisoformat(cutoff), date.fromisoformat(snapshot))
+    targets, _ = tracking(db, cutoff, projection)
+    options = catalog(db, cutoff, targets)
+    if not options:
+        audit(db, 'no_options', dict(run_id=run_id, cutoff=cutoff, requested=n, forecast=projection.metadata))
+        return []
+    rng = random.SystemRandom()
+    live = bool(os.getenv('OPENAI_API_KEY'))
+    mode = 'OpenAI' if live else 'offline sampler'
+    evidence = option_evidence(db, options, targets) if live else {}
+    deadline = monotonic() + 90
+
+    def select(state: PlanningState):
+        i = len(state['results'])
+        choices = sample_choices(options, rng)
+        # Keep previously rejected actions in view when possible, so the model can revise the plan.
+        previous = state.get('actions', []) if state.get('rejection') else []
+        if previous:
+            choices = (previous + [action for action in choices if action not in previous])[:48]
+        if not live:
+            by_driver = {}
+            for action in choices:
+                by_driver.setdefault(action['driver'], action)
+                if len(by_driver) == 3:
+                    break
+            return dict(actions=list(by_driver.values()), rejection=None)
+        call_started = monotonic()
+        try:
+            proposal, usage = select_plan(dict(
+                strategy=STRATEGIES[i % len(STRATEGIES)],
+                choices=[dict(index=j, **evidence[tuple(action.items())]) for j, action in enumerate(choices)],
+                previous_results=state['feedback'][-3:],
+                rejected_actions=previous,
+            ), timeout=min(12, max(.1, deadline - call_started)))
         except OSError as err:
-            results.append(dict(status='Provider error',reason=str(err)))
-            audit(db,'provider_error',dict(run_id=run_id,sample=i,reason=str(err)))
-            break
-    valid.sort(key=lambda p:-p['score'])
-    audit(db,'ranked',dict(run_id=run_id,mode=mode,requested=n,attempted=len(results),
-                          cutoff=cutoff,forecast=projection.metadata,results=results,ordered_ids=[p['id'] for p in valid]))
-    return valid
+            return dict(actions=[], rejection=None, provider_error=str(err))
+        audit(db, 'model_selection', dict(run_id=run_id, sample=i, choices=choices, response=proposal,
+                                         tokens=usage, elapsed_ms=round((monotonic() - call_started) * 1000)))
+        ids = proposal.get('indices') if isinstance(proposal, dict) else None
+        if not isinstance(ids, list) or not 1 <= len(ids) <= 8 or any(
+            type(index) is not int or not 0 <= index < len(choices) for index in ids
+        ):
+            return dict(actions=[], rejection='Unknown option reference')
+        return dict(actions=[choices[index] for index in ids], rejection=None)
+
+    def validate(state: PlanningState):
+        i = len(state['results'])
+        details = dict(run_id=run_id, sample=i, mode=mode, cutoff=cutoff, actions=state['actions'])
+        if state.get('provider_error'):
+            reason = state['provider_error']
+            audit(db, 'provider_error', dict(details, reason=reason))
+            return dict(results=[*state['results'], dict(status='Provider error', reason=reason)])
+        actions = state['actions']
+        try:
+            require(not state['rejection'], state['rejection'])
+            signature = json.dumps(sorted(actions, key=lambda a: a['driver']), sort_keys=True)
+            require(all(plan['signature'] != signature for plan in state['candidates']), 'Duplicate plan')
+            db.execute('savepoint trial')
+            try:
+                metrics = evaluate(db, actions, cutoff, targets, projection=projection)
+            finally:
+                db.execute('rollback to trial')
+                db.execute('release trial')
+        except (Invalid, ValueError, KeyError, IndexError, TypeError) as err:
+            reason = str(err)
+            audit(db, 'candidate_rejected', dict(details, reason=reason))
+            return dict(rejection=reason, feedback=[*state['feedback'], reason],
+                        results=[*state['results'], dict(status='Rejected', reason=reason)])
+        pid = uuid.uuid4().hex
+        audit(db, 'candidate_valid', dict(details, id=pid, **metrics))
+        return dict(candidates=[*state['candidates'], dict(id=pid, actions=actions, sample=i,
+                                                          signature=signature, **metrics)],
+                    results=[*state['results'], dict(status='Valid', score=metrics['score'])],
+                    feedback=[*state['feedback'], dict(actions=actions, **metrics)])
+
+    def route(state: PlanningState):
+        if state.get('provider_error') or len(state['results']) >= n or monotonic() >= deadline:
+            return 'rank'
+        return 'select'
+
+    def rank(state: PlanningState):
+        plans = []
+        for index, candidate in enumerate(sorted(state['candidates'], key=lambda item: -item['score'])):
+            plan = candidate.copy()
+            sample = plan.pop('sample')
+            plan.pop('signature')
+            # The top-ranked draft may use the wording helper. Other alerts use the same verified facts.
+            alert = trainer_alert(db, plan['actions'], plan,
+                                  live and index == 0 and monotonic() < deadline, run_id, sample)
+            db.execute('insert into plan(id,cutoff,actions,score,alert,forecast_key) values(?,?,?,?,?,?)',
+                       (plan['id'], cutoff, json.dumps(plan['actions']), plan['score'], alert, projection.key))
+            plans.append(dict(plan, alert=alert))
+        reason = ('provider_error' if state.get('provider_error') else
+                  'sample_limit' if len(state['results']) == n else 'time_budget')
+        audit(db, 'ranked', dict(run_id=run_id, mode=mode, requested=n, attempted=len(state['results']),
+                                cutoff=cutoff, forecast=projection.metadata, results=state['results'],
+                                stop_reason=reason, elapsed_ms=round((monotonic() - started) * 1000),
+                                ordered_ids=[plan['id'] for plan in plans]))
+        return dict(plans=plans)
+
+    graph = StateGraph(PlanningState)
+    graph.add_node('select', select)
+    graph.add_node('validate', validate)
+    graph.add_node('rank', rank)
+    graph.add_edge(START, 'select')
+    graph.add_edge('select', 'validate')
+    graph.add_conditional_edges('validate', route, {'select': 'select', 'rank': 'rank'})
+    graph.add_edge('rank', END)
+    result = graph.compile().invoke(dict(results=[], candidates=[], feedback=[]),
+                                    config={'recursion_limit': 2 * n + 4})
+    return result['plans']
+
 
 def accept(db,pid,snapshot):
     p=db.execute('select * from plan where id=?',(pid,)).fetchone()

@@ -182,7 +182,12 @@ const pt=(i,v)=> (8+464*(Date.parse(s.curve[i].day)-Date.parse(s.curve[0].day))/
 el('drivers').innerHTML=table(['Driver','Course','Target h','Actual h','Booked h','Moirai forecast h','Gap h'],t.sort((a,b)=>b.gap-a.gap).map(r=>[r.name,r.title,r.hours,r.actual,r.booked,r.forecast??'—',r.gap??'—']));
 el('plannerRisk').textContent=s.date<s.snapshot?'Select the attendance snapshot or a later review date to generate plans.':el('risk').textContent+' · '+s.mode;
 const last=s.forecast&&s.audit.find(r=>['ranked','no_options'].includes(r.kind)&&JSON.parse(r.detail).cutoff===s.date&&JSON.parse(r.detail).forecast);
-if(last){const detail=JSON.parse(last.detail);el('validation').innerHTML=detail.results?.length?table(['Candidate','Result','Score or reason'],detail.results.map((r,i)=>[i+1,r.status,r.reason??r.score])):last.kind==='no_options'?'No eligible changes for this review date.':'See ranked options and decision history.'}else el('validation').textContent='Generate options to see validation results.';
+if(last){
+ const detail=JSON.parse(last.detail);
+ const reason={sample_limit:'Sample limit reached',time_budget:'Time budget reached',provider_error:'Model provider error'}[detail.stop_reason];
+ const summary=reason?'<p>'+esc(reason)+' · '+detail.attempted+' of '+detail.requested+' candidates attempted</p>':'';
+ el('validation').innerHTML=summary+(detail.results?.length?table(['Candidate','Result','Score or reason'],detail.results.map((r,i)=>[i+1,r.status,r.reason??r.score])):last.kind==='no_options'?'No eligible changes for this review date.':'See ranked options and decision history.');
+}else el('validation').textContent='Generate options to see validation results.';
 el('queue').textContent=s.pending+' calendar events awaiting sync';el('sync').disabled=!s.pending;el('plans').innerHTML=s.plans.map((p,i)=>'<article><b>Option '+(i+1)+' · Score '+esc(p.score)+'</b><p>'+esc(p.alert)+'</p><ul>'+JSON.parse(p.actions).map(a=>{let d=t.find(r=>r.driver_id===a.driver),slot=s.sessions.find(r=>r.id===a.slot);return '<li>'+esc(d.name)+' — '+esc(slot?((a.from?'move from #'+a.from+' to ':'book ')+'#'+slot.id+', '+slot.title+', '+slot.start):('reserve '+t.find(r=>r.course_id===a.course).title+', trainer #'+a.trainer+', '+a.start))+'</li>'}).join('')+'</ul><button data-accept="'+esc(p.id)+'">Accept option</button></article>').join('')||'Generate options to review proposed changes.';
 el('audit').innerHTML=s.audit.map(r=>'<details><summary>'+esc(r.ts+' UTC · '+r.kind)+'</summary><pre>'+esc(JSON.stringify(JSON.parse(r.detail),null,2))+'</pre></details>').join('')||'No decisions recorded yet.'}
 async function run(fn){try{await fn()}catch(e){message(e.message)}}

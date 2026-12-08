@@ -70,9 +70,9 @@ class Workflow(unittest.TestCase):
     def test_live_protocol_and_calendar_retry(self):
         option=next(a for a in self.options if 'trainer' in a)
         with patch('planner.project',return_value=self.projection):
-            with patch.dict('os.environ',OPENAI_API_KEY='test'),patch('planner.catalog',return_value=[option]),patch('planner.model',side_effect=[{'indices':[222]},{'indices':[0]},{'opener':'Training shortfall projected.','close':'Please review the schedule change details.'}]) as agent:
+            with patch.dict('os.environ',OPENAI_API_KEY='test'),patch('planner.catalog',return_value=[option]),patch('planner.select_plan',side_effect=[({'indices':[222]}, None), ({'indices':[0]}, {'total_tokens':42})]) as agent, patch('planner.model',return_value={'opener':'Training shortfall projected.','close':'Please review the schedule change details.'}):
                 with self.db:valid=planner.propose(self.db,self.day,2,self.day)
-                first, second, _ = [call.args[0] for call in agent.call_args_list]
+                first, second = [call.args[0] for call in agent.call_args_list]
                 self.assertNotEqual(first['strategy'], second['strategy'])
                 self.assertEqual(second['previous_results'], ['Unknown option reference'])
                 self.assertGreater(first['choices'][0]['forecast_gap_hours'], 0)
@@ -89,11 +89,26 @@ class Workflow(unittest.TestCase):
             with self.db:self.assertEqual(integrations.publish(self.db),1)
             self.assertEqual(api.call_args.args[-1],'PATCH')
             self.assertEqual(integrations.publish(self.db),0)
+    def test_graph_repairs_a_rejected_plan_without_changing_the_schedule(self):
+        option = next(a for a in self.options if 'trainer' in a)
+        before = self.db.execute('select count(*) from session').fetchone()[0]
+        with patch('planner.project', return_value=self.projection), \
+             patch('planner.catalog', return_value=[option]), patch.dict('os.environ', OPENAI_API_KEY='test'), \
+             patch('planner.select_plan', side_effect=[({'indices': [0, 0]}, None), ({'indices': [0]}, None)]) as selector, \
+             patch('planner.model', return_value={}), self.db:
+            plans = planner.propose(self.db, self.day, 2, self.day)
+        self.assertEqual(len(plans), 1)
+        repair = selector.call_args.args[0]
+        self.assertEqual(repair['rejected_actions'], [option, option])
+        self.assertEqual(repair['previous_results'], ['Driver overlap'])
+        self.assertEqual(self.db.execute('select count(*) from session').fetchone()[0], before)
+
     def test_alert_provider_failure_keeps_valid_plan_and_audits_fallback(self):
         option = next(a for a in self.options if 'trainer' in a)
         with patch('planner.project',return_value=self.projection), patch('planner.catalog',return_value=[option]), \
              patch.dict('os.environ',OPENAI_API_KEY='test'), \
-             patch('planner.model',side_effect=[{'indices':[0]}, OSError('Provider timed out')]), self.db:
+             patch('planner.select_plan',return_value=({'indices':[0]}, None)), \
+             patch('planner.model',side_effect=OSError('Provider timed out')), self.db:
             valid = planner.propose(self.db,self.day,1,self.day)
         self.assertEqual(len(valid),1)
         self.assertIn('Moirai projects',valid[0]['alert'])
