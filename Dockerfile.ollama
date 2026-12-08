@@ -1,0 +1,10 @@
+FROM ollama/ollama:latest
+ENV OLLAMA_HOST=0.0.0.0:11434 \
+    OLLAMA_MODELS=/var/data/models \
+    OLLAMA_MODEL=qwen2.5:7b \
+    OLLAMA_NUM_PARALLEL=1 \
+    OLLAMA_MAX_LOADED_MODELS=1 \
+    OLLAMA_KEEP_ALIVE=15m
+COPY ollama-start.sh /usr/local/bin/start-ollama
+EXPOSE 11434
+ENTRYPOINT ["/bin/sh", "/usr/local/bin/start-ollama"]

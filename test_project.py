@@ -103,6 +103,18 @@ class Workflow(unittest.TestCase):
         self.assertEqual(repair['previous_results'], ['Driver overlap'])
         self.assertEqual(self.db.execute('select count(*) from session').fetchone()[0], before)
 
+    def test_ollama_planner_takes_priority_without_openai_alert_calls(self):
+        option = next(a for a in self.options if 'trainer' in a)
+        with patch.dict('os.environ', OLLAMA_BASE_URL='http://ollama:11434', OPENAI_API_KEY='test'), \
+             patch('planner.project', return_value=self.projection), patch('planner.catalog', return_value=[option]), \
+             patch('planner.select_plan', return_value=({'indices': [0]}, {'total_tokens': 20})), \
+             patch('planner.model') as alert_model, self.db:
+            self.assertEqual(planner.planner_mode(), 'Ollama')
+            self.assertEqual(len(planner.propose(self.db, self.day, 1, self.day)), 1)
+        alert_model.assert_not_called()
+        ranked = self.db.execute("select detail from decision where kind='ranked'").fetchone()
+        self.assertEqual(json.loads(ranked[0])['mode'], 'Ollama')
+
     def test_alert_provider_failure_keeps_valid_plan_and_audits_fallback(self):
         option = next(a for a in self.options if 'trainer' in a)
         with patch('planner.project',return_value=self.projection), patch('planner.catalog',return_value=[option]), \

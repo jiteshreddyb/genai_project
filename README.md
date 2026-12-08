@@ -61,6 +61,17 @@ python app.py
 
 The keys are SQLite driver IDs. Run `sqlite3 dual_vae_scenario.sqlite 'SELECT id, name FROM driver ORDER BY id;'` to look them up. Sign in as the corresponding trainee and choose **Sync my bookings**. The app publishes that trainee’s booked sessions from the attendance snapshot onward. Run sync again after an approved schedule change to remove cancelled bookings and publish their replacements. Synced events include the course and Dubai session times. Existing sign-in uses the project account, and the server handles Google authorization. Keep each sandbox calendar assigned to the same trainee for the life of the demo. If you change an assignment, remove the old events from the previous sandbox calendar.
 
+## Ollama on Render
+
+The planner uses Qwen2.5 7B when `OLLAMA_BASE_URL` is set. Ollama takes precedence over OpenAI for plan selection. Trainer alerts use verified templates in Ollama mode, and the existing OpenAI setting can still serve the separate forecast-draft feature.
+
+1. In Render, create a Docker **Private Service** in the same workspace and region as the training app. Use this repository, the same branch as the training app, and `./Dockerfile.ollama` as the Dockerfile path. Start with at least 8 GB RAM for the model and context. CPU inference speed depends on the selected instance.
+2. Attach a persistent disk at `/var/data` with room for the model, such as 10 GB. The service downloads the model on the first boot and reuses the files on future restarts. Wait for the download to complete in the private service logs.
+3. Copy the private service's internal hostname and port from Render. On the **existing training web service**, set `OLLAMA_BASE_URL=http://<internal-hostname>:11434` and redeploy. The model defaults to `qwen2.5:7b`; if you override `OLLAMA_MODEL`, set the same value on both services.
+4. In a scenario with forecast shortfalls, open the planner, confirm it shows **Ollama**, and generate two candidates. Review the model and constraint results before approving a plan.
+
+For local use, keep Ollama running, run `ollama pull qwen2.5:7b`, and launch the training app with `OLLAMA_BASE_URL=http://127.0.0.1:11434`.
+
 ## Tracking and constraints
 
 Open **Training calendar** to browse the saved schedule by month or year. Select a day to see sessions, trainers and available seats. From the attendance snapshot onward, **Review in planner** sets that day as the redistribution review date. Trainers see their assigned classes, and trainees see their own sessions and attendance.

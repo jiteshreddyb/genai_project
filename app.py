@@ -13,7 +13,7 @@ from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
 from engine import calendar_series,calendar_sessions,calendar_years,connect,init,tracking,rows,audit,trainer_alerts,annotate_disrupted_classes
-from planner import propose,accept
+from planner import propose,accept,planner_mode
 import scenarios
 from integrations import publish, publish_trainee, trainee_calendar
 from moirai_forecast import ForecastUnavailable, compare, project
@@ -195,7 +195,7 @@ class Handler(BaseHTTPRequestHandler):
                 targets,curve=tracking(db,cutoff,projection,observed_only=projection is None)
                 payload = dict(targets=targets,curve=curve,date=cutoff,snapshot=as_of,scenario=scenario,
                     forecast=projection.metadata if projection else None,forecast_error=forecast_error,
-                    mode='OpenAI' if os.getenv('OPENAI_API_KEY') else 'Offline sampler',
+                    mode=planner_mode(),
                     audit=rows(db,'select * from decision order by id desc limit 60'),
                     pending=db.execute('select count(*) from calendar_queue where revision>synced').fetchone()[0],
                     sessions=calendar_sessions(db,review.year),

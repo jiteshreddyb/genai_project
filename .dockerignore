@@ -9,3 +9,4 @@
 !requirements-moirai.txt
 !requirements-hosted.txt
 test_*.py
+!ollama-start.sh

@@ -7,3 +7,4 @@ torchmetrics>=1.4,<1.7
 pyarrow<21
 langgraph>=1,<2
 langchain-openai>=1,<2
+langchain-ollama>=1,<2

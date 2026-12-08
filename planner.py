@@ -60,26 +60,49 @@ class PlanningState(TypedDict, total=False):
     plans: list[dict]
 
 
+def planner_mode():
+    if os.getenv('OLLAMA_BASE_URL'):
+        return 'Ollama'
+    return 'OpenAI' if os.getenv('OPENAI_API_KEY') else 'Offline sampler'
+
+
 def select_plan(payload, timeout):
-    from langchain_openai import ChatOpenAI
-    from openai import APIError
     from pydantic import BaseModel, StrictInt
 
     class Selection(BaseModel):
         indices: list[StrictInt]
 
-    selector = ChatOpenAI(model=os.getenv('PLANNER_MODEL', 'gpt-4o-mini'), temperature=.4,
-                          timeout=timeout, max_retries=0).with_structured_output(
-                              Selection, method='json_schema', strict=True, include_raw=True)
-    try:
-        response = selector.invoke([
-            ('system', 'Select a training redistribution plan using only the indexed choices. '
-                       'Return one to eight indices with distinct drivers. Prefer expected hours '
-                       'recovered and use prior validation feedback to repair rejected choices.'),
-            ('human', json.dumps(payload)),
-        ])
-    except APIError as exc:
-        raise OSError(type(exc).__name__) from exc
+    messages = [
+        ('system', 'Select a training redistribution plan using only the indexed choices. '
+                   'Return one to eight indices with distinct drivers. Prefer expected hours '
+                   'recovered and use prior validation feedback to repair rejected choices.'),
+        ('human', json.dumps(payload)),
+    ]
+    ollama_url = os.getenv('OLLAMA_BASE_URL')
+    if ollama_url:
+        from httpx import RequestError
+        from langchain_ollama import ChatOllama
+        from ollama import ResponseError
+
+        selector = ChatOllama(
+            base_url=ollama_url, model=os.getenv('OLLAMA_MODEL', 'qwen2.5:7b'),
+            temperature=.2, num_ctx=8192, num_predict=128, client_kwargs={'timeout': timeout},
+        ).with_structured_output(Selection, method='json_schema', include_raw=True)
+        try:
+            response = selector.invoke(messages)
+        except (RequestError, ResponseError, ConnectionError) as exc:
+            raise OSError(f'Ollama request failed ({type(exc).__name__})') from exc
+    else:
+        from langchain_openai import ChatOpenAI
+        from openai import APIError
+
+        selector = ChatOpenAI(model=os.getenv('PLANNER_MODEL', 'gpt-4o-mini'), temperature=.4,
+                              timeout=timeout, max_retries=0).with_structured_output(
+                                  Selection, method='json_schema', strict=True, include_raw=True)
+        try:
+            response = selector.invoke(messages)
+        except APIError as exc:
+            raise OSError(type(exc).__name__) from exc
     parsed = response['parsed']
     return parsed.model_dump() if parsed else None, response['raw'].usage_metadata
 
@@ -126,8 +149,9 @@ def propose(db, cutoff, n, snapshot):
         audit(db, 'no_options', dict(run_id=run_id, cutoff=cutoff, requested=n, forecast=projection.metadata))
         return []
     rng = random.SystemRandom()
-    live = bool(os.getenv('OPENAI_API_KEY'))
-    mode = 'OpenAI' if live else 'offline sampler'
+    mode = planner_mode()
+    live = mode != 'Offline sampler'
+    call_limit = 40 if mode == 'Ollama' else 12
     evidence = option_evidence(db, options, targets) if live else {}
     deadline = monotonic() + 90
 
@@ -152,7 +176,7 @@ def propose(db, cutoff, n, snapshot):
                 choices=[dict(index=j, **evidence[tuple(action.items())]) for j, action in enumerate(choices)],
                 previous_results=state['feedback'][-3:],
                 rejected_actions=previous,
-            ), timeout=min(12, max(.1, deadline - call_started)))
+            ), timeout=min(call_limit, max(.1, deadline - call_started)))
         except OSError as err:
             return dict(actions=[], rejection=None, provider_error=str(err))
         audit(db, 'model_selection', dict(run_id=run_id, sample=i, choices=choices, response=proposal,
@@ -207,7 +231,7 @@ def propose(db, cutoff, n, snapshot):
             plan.pop('signature')
             # The top-ranked draft may use the wording helper. Other alerts use the same verified facts.
             alert = trainer_alert(db, plan['actions'], plan,
-                                  live and index == 0 and monotonic() < deadline, run_id, sample)
+                                  mode == 'OpenAI' and index == 0 and monotonic() < deadline, run_id, sample)
             db.execute('insert into plan(id,cutoff,actions,score,alert,forecast_key) values(?,?,?,?,?,?)',
                        (plan['id'], cutoff, json.dumps(plan['actions']), plan['score'], alert, projection.key))
             plans.append(dict(plan, alert=alert))
