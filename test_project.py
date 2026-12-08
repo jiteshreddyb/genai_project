@@ -70,8 +70,12 @@ class Workflow(unittest.TestCase):
     def test_live_protocol_and_calendar_retry(self):
         option=next(a for a in self.options if 'trainer' in a)
         with patch('planner.project',return_value=self.projection):
-            with patch.dict('os.environ',OPENAI_API_KEY='test'),patch('planner.catalog',return_value=[option]),patch('planner.model',side_effect=[{'indices':[222]},{'indices':[0]},{'opener':'Training shortfall projected.','close':'Please review the schedule change details.'}]):
+            with patch.dict('os.environ',OPENAI_API_KEY='test'),patch('planner.catalog',return_value=[option]),patch('planner.model',side_effect=[{'indices':[222]},{'indices':[0]},{'opener':'Training shortfall projected.','close':'Please review the schedule change details.'}]) as agent:
                 with self.db:valid=planner.propose(self.db,self.day,2,self.day)
+                first, second, _ = [call.args[0] for call in agent.call_args_list]
+                self.assertNotEqual(first['strategy'], second['strategy'])
+                self.assertEqual(second['previous_results'], ['Unknown option reference'])
+                self.assertGreater(first['choices'][0]['forecast_gap_hours'], 0)
             self.assertEqual(len(valid),1)
             self.assertIn('Moirai',valid[0]['alert'])
             changed = Projection(self.projection.anchor, ((.5,)*4, (.8,)*4, (.9,)*4), 'Zero-shot')

@@ -39,10 +39,20 @@ def blocks(year,seed,traces=None):
     return result
 
 def session_slots(block, trainer_ids):
-    day=block['date']
-    course=block['course']
-    return [dict(trainer_id=trainer,course_id=course,start=f'{day} 15:00:00',
-                 end=f'{day} 17:00:00',capacity=SESSION_CAPACITY) for trainer in trainer_ids]
+    anchor = date.fromisoformat(block['date'])
+    first = anchor.replace(day=1) + timedelta(days=14 * (block['course'] - 1))
+    weekdays = [first + timedelta(days=i) for i in range(14)
+                if (first + timedelta(days=i)).weekday() < 5]
+    # Keep the VAE-selected date and choose a second date in the other week.
+    alternate = max(weekdays, key=lambda day: abs((day - anchor).days))
+    days = sorted((anchor, alternate))
+    trainers = list(trainer_ids)
+    return [dict(trainer_id=trainer, course_id=block['course'],
+                 start=f'{days[index * 2 // len(trainers)]} 15:00:00',
+                 end=f'{days[index * 2 // len(trainers)]} 17:00:00',
+                 capacity=SESSION_CAPACITY)
+            for index, trainer in enumerate(trainers)]
+
 
 if __name__=='__main__':
     train(reference_calendar,WEIGHTS,ROOT/'calendar_evaluation.json',

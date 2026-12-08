@@ -45,7 +45,7 @@ def activate(base, snapshot, body):
         if not isinstance(profile, str) or profile not in (*PROFILES, 'none'):
             raise ValueError('Choose Routine, Stress or No disruptions.')
         years = calendar_years(registry)
-        identity = ['v2', years, snapshot, seed, profile]
+        identity = ['v3', years, snapshot, seed, profile]
         key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         base = Path(base)
         path = base.parent / f'{base.name}.{key}.sqlite'

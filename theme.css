@@ -153,7 +153,7 @@ training-calendar { display: block; min-width: 0; }
 .calendar-day {
   display: flex;
   width: 100%;
-  min-height: 62px;
+  min-height: 88px;
   flex-direction: column;
   align-items: flex-start;
   justify-content: flex-start;
@@ -189,10 +189,10 @@ training-calendar { display: block; min-width: 0; }
 .calendar-agenda { margin-top: 18px; }
 .calendar-agenda h3 { margin: 0; }
 .calendar-agenda ul { margin: 0; padding: 0; list-style: none; }
-.calendar-agenda li { display: flex; flex-wrap: wrap; gap: 4px 16px; padding-block: 9px; border-top: 1px solid var(--line-subtle); }
+.calendar-agenda li { display: flex; flex-wrap: wrap; gap: 4px 16px; padding-block: 15px; border-top: 1px solid var(--line-subtle); }
 .calendar-agenda time { min-width: 7em; color: var(--blue-deep); font-variant-numeric: tabular-nums; }
 .calendar-agenda small { display: block; }
 @media (max-width: 680px) {
   .calendar-count-label { display: none; }
-  .calendar-day { min-height: 48px; }
+  .calendar-day { min-height: 56px; }
 }

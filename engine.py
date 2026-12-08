@@ -163,8 +163,10 @@ def catalog(db,cutoff,targets):
         d,k=t['driver_id'],t['course_id']
         for s in slots:
             if s['course_id']!=k: continue
-            active=db.execute("select session_id from attendance a join session x on x.id=a.session_id where driver_id=? and x.start<? and x.end>? and status in ('booked','present')",(d,s['end'],s['start'])).fetchone()
-            if active and active[0]==s['id']:continue
+            if db.execute('select 1 from shift where driver_id=? and datetime(start,"-2 hours")<? and datetime(end,"+2 hours")>?',
+                          (d,s['end'],s['start'])).fetchone():continue
+            active=db.execute("select session_id,x.course_id from attendance a join session x on x.id=a.session_id where driver_id=? and x.start<? and x.end>? and status in ('booked','present')",(d,s['end'],s['start'])).fetchone()
+            if active and (active[0]==s['id'] or active[1]!=k):continue
             a=dict(driver=d,slot=s['id'])
             if active:
                 # Moves must improve occupancy balance.
@@ -174,9 +176,9 @@ def catalog(db,cutoff,targets):
             options.append(a)
             if not active:
                 source=db.execute("""select x.id from open_seats x join attendance a on a.session_id=x.id
-                    where a.driver_id=? and a.status='booked' and x.course_id=? and x.start>?
-                    and x.start<? and x.capacity-x.seats_left>? order by x.start limit 1""",
-                    (d,k,s['start'],f'{year+1}-01-01',s['capacity']-s['seats_left']+1)).fetchone()
+                    where a.driver_id=? and a.status='booked' and x.course_id=? and x.start>=?
+                    and x.start<? and x.capacity-x.seats_left>? order by x.capacity-x.seats_left desc,x.start limit 1""",
+                    (d,k,cutoff,f'{year+1}-01-01',s['capacity']-s['seats_left']+1)).fetchone()
                 if source: options.append(dict(a,**{'from':source[0]}))
         for w in windows[:32]:
             if w['course_id']==k:

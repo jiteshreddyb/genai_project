@@ -25,6 +25,11 @@ class Preview(unittest.TestCase):
             self.assertEqual([(d['id'],d['shift'],d['nationality']) for d in data['drivers']],
                              [tuple(r) for r in db.execute('select id,shift_group,nationality from driver order by id')])
             self.assertEqual(len(data['sessions']),192)
+            for start in range(0, len(data['sessions']), 4):
+                dates = [slot['start'][:10] for slot in data['sessions'][start:start + 4]]
+                self.assertEqual(len(set(dates)), 2)
+                self.assertEqual(dates.count(dates[0]), 2)
+                self.assertGreaterEqual((date.fromisoformat(dates[-1]) - date.fromisoformat(dates[0])).days, 4)
             self.assertEqual([(s['trainer_id'],s['course_id'],s['start'],s['end'],s['capacity']) for s in data['sessions']],
                              [tuple(r) for r in db.execute('select trainer_id,course_id,start,end,capacity from session order by start,trainer_id')])
         finally:db.close()

@@ -7,6 +7,47 @@ from engine import Invalid,audit,catalog,evaluate,require,tracking
 from integrations import model
 from moirai_forecast import project
 
+STRATEGIES = (
+    'Recover shortfalls using spare seats before opening a class.',
+    'Move bookings out of crowded classes into less occupied classes of the same course.',
+    'Use available qualified trainer windows for new classes and share a class across drivers when possible.',
+)
+
+
+def sample_choices(options, rng):
+    groups = {'move': [], 'spare_seat': [], 'new_class': []}
+    for action in options:
+        kind = 'move' if 'from' in action else ('spare_seat' if 'slot' in action else 'new_class')
+        groups[kind].append(action)
+    # Give every available recovery action a place in the model's context.
+    choices = [action for group in groups.values() for action in rng.sample(group, min(12, len(group)))]
+    selected = {tuple(action.items()) for action in choices}
+    remaining = [action for action in options if tuple(action.items()) not in selected]
+    choices.extend(rng.sample(remaining, min(48 - len(choices), len(remaining))))
+    rng.shuffle(choices)
+    return choices
+
+
+def option_evidence(db, options, targets):
+    gaps = {(row['driver_id'], row['course_id']): row for row in targets}
+    slots = {row['id']: row for row in db.execute('SELECT * FROM open_seats')}
+    evidence = {}
+    for action in options:
+        destination = slots.get(action.get('slot'))
+        course = destination['course_id'] if destination else action['course']
+        target = gaps[action['driver'], course]
+        item = dict(action=action, course=course, forecast_gap_hours=target['gap'],
+                    shift=target['shift_group'], nationality=target['nationality'])
+        if destination:
+            item.update(start=destination['start'], seats_left=destination['seats_left'],
+                        booked=destination['capacity'] - destination['seats_left'])
+        if 'from' in action:
+            source = slots[action['from']]
+            item.update(source_start=source['start'], source_booked=source['capacity'] - source['seats_left'])
+        evidence[tuple(action.items())] = item
+    return evidence
+
+
 def propose(db,cutoff,n,snapshot):
     require(type(n) is int and 1<=n<=24,'Use 1–24 samples')
     run_id = uuid.uuid4().hex
@@ -19,16 +60,21 @@ def propose(db,cutoff,n,snapshot):
     rng=random.SystemRandom()
     live=bool(os.getenv('OPENAI_API_KEY'))
     mode='OpenAI' if live else 'offline sampler'
+    evidence = option_evidence(db, options, targets) if live else {}
     results=[]; valid=[]; feedback=[]; seen=set()
     for i in range(n):
-        choices=rng.sample(options,min(len(options),48))
+        choices=sample_choices(options,rng)
         actions=None
         try:
             if live:
-                # Include earlier validation results so subsequent proposals can change strategy.
-                evidence={r['driver_id']:{} for r in targets}
-                for r in targets:evidence[r['driver_id']][r['course_id']]=r['gap']
-                proposal=model(dict(task='Return {"indices":[...]} selecting 1–8 distinct drivers from indexed choices. Prioritize expected hour recovery and balanced group burden.',choices=[dict(index=j,action=a,gaps=evidence[a['driver']],shift=next(r['shift_group'] for r in targets if r['driver_id']==a['driver']),nationality=next(r['nationality'] for r in targets if r['driver_id']==a['driver'])) for j,a in enumerate(choices)],previous_results=feedback[-3:]))
+                proposal = model(dict(
+                    task='Return {"indices":[...]} selecting 1–8 options with distinct drivers. '
+                         'Use only the supplied choices. Prioritize recovery hours and balance group burden. '
+                         'Avoid repeating previously validated actions.',
+                    strategy=STRATEGIES[i % len(STRATEGIES)],
+                    choices=[dict(index=j, **evidence[tuple(action.items())]) for j, action in enumerate(choices)],
+                    previous_results=feedback[-3:],
+                ))
                 audit(db,'model_selection',dict(run_id=run_id,sample=i,choices=choices,response=proposal))
                 ids=proposal.get('indices') if isinstance(proposal,dict) else None
                 require(isinstance(ids,list) and 1<=len(ids)<=8 and all(type(j) is int and 0<=j<len(choices) for j in ids),'Unknown option reference')
@@ -74,7 +120,7 @@ def propose(db,cutoff,n,snapshot):
                        (pid,cutoff,json.dumps(actions),metrics['score'],alert,projection.key))
             valid.append(dict(id=pid,actions=actions,alert=alert,**metrics))
             results.append(dict(status="Valid",score=metrics["score"]))
-            feedback.append(metrics)
+            feedback.append(dict(actions=actions, **metrics))
             audit(db,'candidate_valid',dict(run_id=run_id,sample=i,id=pid,mode=mode,cutoff=cutoff,actions=actions,**metrics))
         except (Invalid,ValueError,KeyError,IndexError,TypeError) as err:
             results.append(dict(status="Rejected",reason=str(err)))

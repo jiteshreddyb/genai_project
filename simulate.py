@@ -61,10 +61,10 @@ def generate(path, year, years, seed, as_of, *, demo_logins=True, disruptions=No
         for y in range(first.year,last.year+1):
             db.executemany('INSERT INTO target VALUES(?,?,?,?)',[(d,k,y,rng.choice([18,20,22])) for d in drivers for k in (1,2)])
             for block in blocks(y,seed):
-                day=date.fromisoformat(block['date'])
                 rng.shuffle(drivers)
                 for slot in session_slots(block,range(1,5)):
                     t,start,end=slot['trainer_id'],slot['start'],slot['end']
+                    day=date.fromisoformat(start[:10])
                     db.execute('INSERT INTO trainer_window VALUES(?,?,?)',(t,start,end))
                     sid=db.execute('''INSERT INTO session(trainer_id,course_id,start,end,capacity)
                         VALUES(:trainer_id,:course_id,:start,:end,:capacity)''',slot).lastrowid
