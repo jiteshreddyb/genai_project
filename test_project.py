@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 import engine
 import integrations
 import planner
+import plan_reviews
 from moirai_forecast import ForecastUnavailable, Projection
 from simulate import generate,ROOT,validate_schedule
 
@@ -78,6 +79,10 @@ class Workflow(unittest.TestCase):
                 self.assertGreater(first['choices'][0]['forecast_gap_hours'], 0)
             self.assertEqual(len(valid),1)
             self.assertIn('Moirai',valid[0]['alert'])
+            with self.db:
+                plan_reviews.offer(self.db,valid[0]['id'],self.day,'admin')
+                for role, entity in [('trainee', option['driver']), ('trainer', option['trainer'])]:
+                    plan_reviews.respond(self.db,valid[0]['id'],dict(role=role,entity=entity),'approved')
             changed = Projection(self.projection.anchor, ((.5,)*4, (.8,)*4, (.9,)*4), 'Zero-shot')
             with patch('planner.project',return_value=changed), self.assertRaisesRegex(engine.Invalid,'forecast changed'), self.db:
                 planner.accept(self.db,valid[0]['id'],self.day)
@@ -162,9 +167,9 @@ class Workflow(unittest.TestCase):
         from app import Handler
         from io import BytesIO
         from types import SimpleNamespace
-        def call(method,path,body=None,expected=200):
+        def call(method,path,body=None,expected=200,role='admin',entity=None):
             h=Handler.__new__(Handler)
-            h.identity=lambda: {"role":"admin"}
+            h.identity=lambda: dict(role=role,entity=entity,subject=f'{role}:{entity}')
             h.server=SimpleNamespace(db_path=self.path,snapshot=self.day,server_port=8765)
             h.path=path;data=json.dumps(body).encode()
             h.headers={'Content-Type':'application/json','Content-Length':str(len(data))}
@@ -173,7 +178,8 @@ class Workflow(unittest.TestCase):
             getattr(h,'do_'+method)()
             self.assertEqual(response[0][0],expected,response)
             return response[0][1]
-        with patch.dict('os.environ',OPENAI_API_KEY=''), patch('app.project',return_value=self.projection), patch('planner.project',return_value=self.projection):
+        first_action=next(a for a in self.options if 'trainer' in a)
+        with patch.dict('os.environ',OPENAI_API_KEY='',OLLAMA_BASE_URL=''), patch('app.project',return_value=self.projection), patch('planner.project',return_value=self.projection), patch('planner.catalog',return_value=[first_action]):
             self.assertIn(b'Training calendar',call('GET','/'))
             state=call('GET','/api/state')
             self.assertEqual(len(state['targets']),80)
@@ -185,9 +191,41 @@ class Workflow(unittest.TestCase):
             self.assertEqual(len(calendar['series']),24)
             self.assertEqual({r['start'][:4] for r in calendar['sessions']},{'2026','2027'})
             self.assertIsNone(calendar['series'][-1]['completed'])
-            plans=call('POST','/api/plan',{'date':self.day,'n':24})
+            plans=call('POST','/api/plan',{'date':self.day,'n':1})
             self.assertTrue(plans)
-            call('POST','/api/accept',{'id':plans[0]['id']})
+            plan_id=plans[0]['id']
+            driver=dict(role='trainee',entity=first_action['driver'])
+            trainer=dict(role='trainer',entity=first_action['trainer'])
+            offers='/api/workspace/proposals'
+            response=f'{offers}/respond'
+            self.assertEqual(call('GET',offers,**driver),[])
+            call('POST','/api/accept',{'id':plan_id},expected=400)
+            call('POST','/api/plan/offer',{'id':plan_id})
+            self.assertEqual(call('GET',offers,**driver)[0]['id'],plan_id)
+            self.assertEqual(call('GET',offers,**trainer)[0]['id'],plan_id)
+            self.assertEqual(call('GET',offers,role='trainee',entity=-1),[])
+            call('POST',response,{'id':plan_id,'response':'approved'},expected=400,role='trainee',entity=-1)
+            call('GET','/api/agent-log',expected=403,**trainer)
+            call('POST',response,{'id':plan_id,'response':'approved'},**driver)
+            call('POST','/api/accept',{'id':plan_id},expected=400)
+            choices=call('GET','/api/plan/options?id='+plan_id)
+            self.assertTrue(choices['choices'])
+            revision=call('POST','/api/plan/override',{'id':plan_id,'actions':[{'driver':1,'slot':-1}],'reason':'Invalid slot'},expected=400)
+            self.assertIn('Unknown slot',revision['error'])
+            self.assertEqual(call('GET',offers,**driver)[0]['state'],'in_review')
+            call('POST',response,{'id':plan_id,'response':'declined'},**trainer)
+            self.assertEqual(call('GET',offers,**driver)[0]['state'],'declined')
+            revision=call('POST','/api/plan/override',{'id':plan_id,'actions':[first_action],'reason':'Confirm with trainer after availability changed'})['id']
+            self.assertEqual(call('GET',offers,**driver)[0]['state'],'superseded')
+            self.assertEqual(call('GET','/api/state')['pending'],0)
+            call('POST','/api/plan/offer',{'id':revision})
+            current=next(row for row in call('GET',offers,**driver) if row['id']==revision)
+            self.assertIsNone(current['response'])
+            for user in (driver,trainer):
+                call('POST',response,{'id':revision,'response':'approved'},**user)
+            call('POST','/api/accept',{'id':revision})
+            events={event['kind'] for event in call('GET','/api/agent-log')['events']}
+            self.assertTrue({'candidate_valid','ranked','admin_override','participant_response','accepted'} <= events)
             self.assertGreater(call('GET','/api/state')['pending'],0)
         with patch('app.project',side_effect=ForecastUnavailable('Model unavailable')), patch('planner.project',side_effect=ForecastUnavailable('Model unavailable')):
             state=call('GET','/api/state')

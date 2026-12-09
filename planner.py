@@ -179,7 +179,8 @@ def propose(db, cutoff, n, snapshot):
             ), timeout=min(call_limit, max(.1, deadline - call_started)))
         except OSError as err:
             return dict(actions=[], rejection=None, provider_error=str(err))
-        audit(db, 'model_selection', dict(run_id=run_id, sample=i, choices=choices, response=proposal,
+        audit(db, 'model_selection', dict(run_id=run_id, sample=i, mode=mode,
+                                         strategy=STRATEGIES[i % len(STRATEGIES)], choices=choices, response=proposal,
                                          tokens=usage, elapsed_ms=round((monotonic() - call_started) * 1000)))
         ids = proposal.get('indices') if isinstance(proposal, dict) else None
         if not isinstance(ids, list) or not 1 <= len(ids) <= 8 or any(
@@ -256,17 +257,31 @@ def propose(db, cutoff, n, snapshot):
     return result['plans']
 
 
-def accept(db,pid,snapshot):
+def current_plan_forecast(db, cutoff, snapshot):
+    require(cutoff >= snapshot, 'The review date is before the current attendance snapshot.')
+    projection=project(db,date.fromisoformat(cutoff),date.fromisoformat(snapshot))
+    targets,_=tracking(db,cutoff,projection)
+    return projection,targets
+
+
+def plan_forecast(db, plan, snapshot):
+    require(plan['forecast_key'],'This plan predates Moirai. Generate fresh options.')
+    projection,targets=current_plan_forecast(db,plan['cutoff'],snapshot)
+    require(plan['forecast_key']==projection.key,'Moirai forecast changed. Generate fresh options.')
+    return projection,targets
+
+
+def accept(db,pid,snapshot,actor=None):
     p=db.execute('select * from plan where id=?',(pid,)).fetchone()
     require(p,'Unknown plan')
     if p['state']=='accepted':return
-    require(p['state']=='offered','Plan is closed')
-    require(p['forecast_key'],'This plan predates Moirai. Generate fresh options.')
-    projection=project(db,date.fromisoformat(p['cutoff']),date.fromisoformat(snapshot))
-    require(p['forecast_key']==projection.key,'Moirai forecast changed. Generate fresh options.')
-    targets,_=tracking(db,p['cutoff'],projection)
+    require(p['state']=='in_review','Send the plan for participant review first.')
+    require(db.execute('select 1 from plan_review where plan_id=?',(pid,)).fetchone()
+            and not db.execute("select 1 from plan_review where plan_id=? and response is not 'approved'",(pid,)).fetchone(),
+            'All affected drivers and trainers must approve the plan first.')
+    projection,targets=plan_forecast(db,p,snapshot)
     metrics=evaluate(db,json.loads(p['actions']),p['cutoff'],targets,pid,projection=projection)
     require(metrics['score']==p['score'],'Schedule changed. Generate fresh options.')
     db.execute("update plan set state='accepted' where id=?",(pid,))
     db.execute("update plan set state='superseded' where state='offered'")
-    audit(db,'accepted',dict(id=pid,forecast=projection.metadata,**metrics))
+    audit(db,'accepted',dict(id=pid,actor=actor,forecast=projection.metadata,**metrics))

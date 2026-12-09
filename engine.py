@@ -32,6 +32,7 @@ def init(db):
         db.execute('begin immediate')
         if 'forecast_key' not in {column['name'] for column in db.execute('pragma table_info(plan)')}:
             db.execute('alter table plan add column forecast_key TEXT')
+        init_plan_reviews(db)
     if not db.execute("select 1 from setting where key='namespace'").fetchone():
         with db:
             db.execute("insert into setting values('namespace',?)",(uuid.uuid4().hex,))
@@ -44,13 +45,23 @@ def init(db):
                     db.execute("insert or ignore into trainer_window select id,?,? from trainer",(f'{day} 15:00:00',f'{day} 17:00:00'))
                     day+=timedelta(7)
 
+def init_plan_reviews(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS plan_review(
+        plan_id TEXT NOT NULL REFERENCES plan(id),
+        role TEXT NOT NULL CHECK(role IN ('trainer','trainee')),
+        entity INTEGER NOT NULL,
+        response TEXT CHECK(response IN ('approved','declined')),
+        responded_at TEXT,
+        PRIMARY KEY(plan_id,role,entity))""")
+    db.execute('CREATE INDEX IF NOT EXISTS plan_review_account ON plan_review(role,entity)')
+
 def audit(db,kind,data):
     db.execute('insert into decision(kind,detail) values(?,?)',(kind,json.dumps(data)))
 
 def trainer_alerts(db, trainer_id):
     """Return approved alerts for trainers on either side of a booking change."""
     return rows(db, """select p.cutoff, p.alert from plan p
-        where p.state='accepted' and exists (
+        where p.state='accepted' and not exists (select 1 from plan_review where plan_id=p.id) and exists (
             select 1 from json_each(p.actions) a
             left join session source on source.id=json_extract(a.value,'$.from')
             left join session destination on destination.id=json_extract(a.value,'$.slot')
@@ -146,6 +157,20 @@ def tracking(db,cutoff,projection=None, *, observed_only=False):
             if earned is not None:pt['actual']+=earned
             else:pt['actual']=None
     return targets,curves
+
+def training_shortfalls(targets):
+    """Return positive year-end gaps, using booked coverage if there is no forecast."""
+    shortfalls = []
+    for target in targets:
+        gap = target['gap']
+        if gap is None:
+            gap = round(target['hours'] - target['actual'] - target['booked'], 2)
+        if gap > 0:
+            shortfalls.append(dict(driver_id=target['driver_id'], course_id=target['course_id'],
+                                   name=target['name'], title=target['title'], target=target['hours'],
+                                   completed=target['actual'], booked=target['booked'],
+                                   forecast=target['forecast'], gap=gap))
+    return sorted(shortfalls, key=lambda row: -row['gap'])
 
 class Invalid(ValueError): pass
 

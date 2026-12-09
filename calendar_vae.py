@@ -23,29 +23,30 @@ def blocks(year,seed,traces=None):
     result=[]
     for index,(week,weekday) in enumerate(samples):
         month=index//2+1
-        course=index%2+1
+        lane=index%2
+        course=(lane+month-1)%len(COURSES)+1
         first=date(year,month,1)
-        # The two courses use disjoint 14-day periods, avoiding collisions.
-        day=first+timedelta(days=int((weekday-first.weekday())%7+7*week+14*(course-1)))
-        raw=day
+        # Give each course one weekday in each of its two nonadjacent weeks.
+        raw=first+timedelta(days=int((weekday-first.weekday())%7+7*lane+14*week))
+        other_weekday=int(rng.integers(5))
+        alternate=first+timedelta(days=(other_weekday-first.weekday())%7+7*lane+14*(1-int(week)))
+        days=sorted((raw,alternate))
+        day=raw
         if index==0:
             day=first+timedelta(days=7-first.weekday()) if first.weekday()>=5 else first
+            days[0]=day
         if index==23:
             last=date(year,12,31)
             day=last-timedelta(days=max(0,last.weekday()-4))
+            days[1]=day
         result.append(dict(course=course,date=day.isoformat(),sampled_date=raw.isoformat(),
+                           dates=[scheduled.isoformat() for scheduled in days],
                            weekday=WEEKDAYS[weekday],scheduled_weekday=WEEKDAYS[day.weekday()],
                            week=int(week)+1,boundary=index in (0,23)))
     return result
 
 def session_slots(block, trainer_ids):
-    anchor = date.fromisoformat(block['date'])
-    first = anchor.replace(day=1) + timedelta(days=14 * (block['course'] - 1))
-    weekdays = [first + timedelta(days=i) for i in range(14)
-                if (first + timedelta(days=i)).weekday() < 5]
-    # Keep the VAE-selected date and choose a second date in the other week.
-    alternate = max(weekdays, key=lambda day: abs((day - anchor).days))
-    days = sorted((anchor, alternate))
+    days = block['dates']
     trainers = list(trainer_ids)
     return [dict(trainer_id=trainer, course_id=block['course'],
                  start=f'{days[index * 2 // len(trainers)]} 15:00:00',

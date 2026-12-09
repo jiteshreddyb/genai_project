@@ -5,6 +5,8 @@
 #note { color: var(--muted); margin: 8px 0 0; }
 #note:empty { display: none; }
 #forecastDraft { white-space: pre-line; }
+#proposals article + article { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; }
+#proposals button { margin-right: 8px; }
 </style>
 <body class="workspace">
 <header class="workspace-header">
@@ -14,6 +16,17 @@
 <main class="workspace-main">
   <h1 id="heading">Driver training</h1>
   <p id="note"></p>
+  <section id="proposalPanel" class="card" hidden>
+    <h2>Proposed training changes</h2>
+    <p id="proposalStatus" role="status">Loading proposals…</p>
+    <div id="proposals"></div>
+    <button id="refreshProposals" type="button" class="outline-button">Refresh proposals</button>
+  </section>
+  <section id="shortfallPanel" class="card" hidden>
+    <h2 id="shortfallHeading">Training shortfalls</h2>
+    <p id="shortfallStatus" role="status"></p>
+    <div id="shortfallTable" class="table-scroll"></div>
+  </section>
   <section class="card">
     <h2 id="calendarHeading">Training calendar</h2>
     <training-calendar id="calendar"></training-calendar>
@@ -32,13 +45,63 @@
   <div id="content"></div>
 </main>
 <script src="/training-calendar.js"></script>
+<script src="/agent-workspace.js"></script>
 <script>
 const el=id=>document.getElementById(id);
-async function post(path) {
- const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+async function post(path, body={}) {
+ const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
  const data = await response.json();
  if (!response.ok) throw Error(data.error);
  return data;
+}
+async function loadProposals(trainer) {
+ const panel=el('proposalPanel'), list=el('proposals'), status=el('proposalStatus');
+ panel.hidden=false;
+ const refresh=el('refreshProposals');
+ refresh.disabled=true;
+ try {
+  const response=await fetch('/api/workspace/proposals');
+  if (!response.ok) throw Error('Could not load training proposals.');
+  const plans=await response.json();
+  status.textContent=plans.length?'The calendar updates after all affected participants approve and an admin applies the proposal.':'No training proposals for your account.';
+  const cards=plans.map(plan=>{
+   const card=document.createElement('article'), heading=document.createElement('h3'), changes=document.createElement('ul');
+   const label=plan.state==='in_review'?(plan.response==='approved'?'You approved':'Your response is needed'):AgentWorkspace.stateLabel(plan);
+   heading.textContent=`${label} · ${plan.cutoff}`;
+   for (const change of plan.changes) {
+    const item=document.createElement('li');
+    item.textContent=(trainer?`${change.driver} · `:'')+AgentWorkspace.describeChange(change);
+    changes.append(item);
+   }
+   card.append(heading,changes);
+   if (plan.state==='in_review'&&!plan.response) {
+    for (const [response,label] of [['approved','Approve'],['declined','Decline']]) {
+     const button=document.createElement('button');
+     button.type='button';
+     button.textContent=label;
+     if(response==='declined')button.className='outline-button';
+     button.onclick=async()=>{
+      const buttons=card.querySelectorAll('button');
+      buttons.forEach(button=>button.disabled=true);
+      try {
+       await post('/api/workspace/proposals/respond',{id:plan.id,response});
+       await loadProposals(trainer);
+      } catch (error) {
+       status.textContent=error.message;
+       buttons.forEach(button=>button.disabled=false);
+      }
+     };
+     card.append(button);
+    }
+   }
+   return card;
+  });
+  list.replaceChildren(...cards);
+ } catch (error) {
+  status.textContent=error.message;
+ } finally {
+  refresh.disabled=false;
+ }
 }
 el('sandboxSync').onclick = async () => {
  const button = el('sandboxSync');
@@ -68,14 +131,8 @@ el('forecastButton').onclick = async () => {
   button.disabled = false;
  }
 };
-function show(title, headers, rows) {
- const panel = document.createElement('section');
- const heading = document.createElement('h2');
- const scroll = document.createElement('div');
+function buildTable(headers, rows) {
  const table = document.createElement('table');
- panel.className = 'card';
- heading.textContent = title;
- scroll.className = 'table-scroll';
 
  const header = table.createTHead().insertRow();
  for (const value of headers) {
@@ -89,9 +146,40 @@ function show(title, headers, rows) {
   const tr = body.insertRow();
   for (const value of row) tr.insertCell().textContent = value;
  }
- scroll.append(table);
+ return table;
+}
+function show(title, headers, rows) {
+ const panel = document.createElement('section');
+ const heading = document.createElement('h2');
+ const scroll = document.createElement('div');
+ panel.className = 'card';
+ heading.textContent = title;
+ scroll.className = 'table-scroll';
+ scroll.append(buildTable(headers, rows));
  panel.append(heading, scroll);
  el('content').append(panel);
+}
+async function loadShortfalls(trainer) {
+ el('shortfallHeading').textContent=trainer?'Shortfalls for my assigned drivers':'My training shortfalls';
+ el('shortfallPanel').hidden=false;
+ const status=el('shortfallStatus');
+ status.textContent='Loading shortfalls…';
+ try {
+  const response=await fetch('/api/workspace/shortfalls');
+  if(!response.ok)throw Error('Could not load training shortfalls.');
+  const data=await response.json();
+  const forecast=data.basis==='forecast';
+  const basis=forecast?'Moirai year-end forecast':'Completed hours plus current bookings';
+  status.textContent=`${basis} · ${data.date}`+(data.shortfalls.length?'':' · No shortfalls to show.');
+  if(data.shortfalls.length) {
+   const headers=[...(trainer?['Driver']:[]),'Course','Target (h)','Completed (h)',
+    forecast?'Moirai forecast (h)':'Booked (h)',forecast?'Projected gap (h)':'Uncovered hours'];
+   const rows=data.shortfalls.map(r=>[...(trainer?[r.name]:[]),r.title,r.target,r.completed,forecast?r.forecast:r.booked,r.gap]);
+   el('shortfallTable').replaceChildren(buildTable(headers,rows));
+  }
+ } catch(error) {
+  status.textContent=error.message;
+ }
 }
 async function load(){
  const response=await fetch('/api/me');
@@ -100,6 +188,9 @@ async function load(){
  const me=await response.json();el('logout').hidden=false;
  const trainer=me.role==='trainer';
  el('heading').textContent=trainer?'Trainer workspace':'Trainee workspace';
+ el('refreshProposals').onclick=()=>loadProposals(trainer);
+ loadProposals(trainer);
+ loadShortfalls(trainer);
  const res=await fetch('/api/workspace');if(!res.ok)throw Error('Could not load workspace');
  const d=await res.json();el('note').textContent=d.name+' · Attendance snapshot '+d.snapshot+(d.scenario?' · Seed '+d.scenario.seed:'');
  if(trainer) {

@@ -1,5 +1,6 @@
 import unittest
 import tempfile
+from collections import defaultdict
 from datetime import date
 from pathlib import Path
 from calendar_vae import blocks
@@ -25,11 +26,17 @@ class Preview(unittest.TestCase):
             self.assertEqual([(d['id'],d['shift'],d['nationality']) for d in data['drivers']],
                              [tuple(r) for r in db.execute('select id,shift_group,nationality from driver order by id')])
             self.assertEqual(len(data['sessions']),192)
-            for start in range(0, len(data['sessions']), 4):
-                dates = [slot['start'][:10] for slot in data['sessions'][start:start + 4]]
-                self.assertEqual(len(set(dates)), 2)
-                self.assertEqual(dates.count(dates[0]), 2)
-                self.assertGreaterEqual((date.fromisoformat(dates[-1]) - date.fromisoformat(dates[0])).days, 4)
+            months = defaultdict(lambda: defaultdict(list))
+            for slot in data['sessions']:
+                day = date.fromisoformat(slot['start'][:10])
+                self.assertLess(day.weekday(), 5)
+                months[day.year, day.month][day].append(slot['course_id'])
+            self.assertEqual(len(months), 24)
+            for (_, month), dates in months.items():
+                first = 1 if month % 2 else 2
+                self.assertEqual([dates[day] for day in sorted(dates)], [[first]*2, [3-first]*2]*2)
+                for week, day in enumerate(sorted(dates)):
+                    self.assertEqual(min((day.day-1)//7, 3), week)
             self.assertEqual([(s['trainer_id'],s['course_id'],s['start'],s['end'],s['capacity']) for s in data['sessions']],
                              [tuple(r) for r in db.execute('select trainer_id,course_id,start,end,capacity from session order by start,trainer_id')])
         finally:db.close()

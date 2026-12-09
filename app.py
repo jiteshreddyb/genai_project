@@ -12,14 +12,16 @@ import reschedule
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
-from engine import calendar_series,calendar_sessions,calendar_years,connect,init,tracking,rows,audit,trainer_alerts,annotate_disrupted_classes
+from engine import calendar_series,calendar_sessions,calendar_years,connect,init,tracking,rows,audit,trainer_alerts,annotate_disrupted_classes,training_shortfalls
 from planner import propose,accept,planner_mode
+import plan_reviews
 import scenarios
 from integrations import publish, publish_trainee, trainee_calendar
 from moirai_forecast import ForecastUnavailable, compare, project
 
 ROOT=Path(__file__).resolve().parent
-STATIC_ASSETS={'/theme.css':'text/css', '/training-calendar.js':'text/javascript'}
+STATIC_ASSETS={'/theme.css':'text/css', '/training-calendar.js':'text/javascript',
+               '/agent-workspace.js':'text/javascript'}
 
 class Handler(BaseHTTPRequestHandler):
     def password_login(self):
@@ -77,6 +79,36 @@ class Handler(BaseHTTPRequestHandler):
         snapshot = scenario['snapshot'] if scenario else self.server.snapshot
         return path, scenario, snapshot
 
+    def tracking_state(self, db, review, snapshot):
+        projection, forecast_error = None, None
+        try:
+            if getattr(self.server, 'preview', False):
+                raise ForecastUnavailable('Open the local app for Moirai forecasts and redistribution.')
+            projection = project(db, review, snapshot)
+        except ForecastUnavailable as err:
+            forecast_error = str(err)
+        targets, curve = tracking(db, review.isoformat(), projection, observed_only=projection is None)
+        return targets, curve, projection, forecast_error
+
+    def workspace_shortfalls(self, user):
+        path, _, snapshot = self.data_context()
+        review = date.fromisoformat(snapshot)
+        with closing(connect(path)) as db, db:
+            db.execute('begin')
+            targets, _, projection, _ = self.tracking_state(db, review, review)
+            entity = user['entity']
+            if user['role'] == 'trainer':
+                assignments = {tuple(row) for row in db.execute("""
+                    select distinct a.driver_id, s.course_id
+                    from attendance a join session s on s.id=a.session_id
+                    where s.trainer_id=? and a.status!='cancelled' and s.start>=? and s.start<?
+                """, (entity, f'{review.year}-01-01', f'{review.year+1}-01-01'))}
+                targets = [row for row in targets if (row['driver_id'], row['course_id']) in assignments]
+            else:
+                targets = [row for row in targets if row['driver_id'] == entity]
+        return self.send(200, dict(date=snapshot, basis='forecast' if projection else 'bookings',
+                                   shortfalls=training_shortfalls(targets)))
+
     def do_GET(self):
         url=urlsplit(self.path)
         if url.path in STATIC_ASSETS:
@@ -91,6 +123,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200,html,'text/html; charset=utf-8')
         if not user:return self.send(401,{'error':'Sign in required'})
         if url.path=='/api/me':return self.send(200,{'role':user['role']})
+        if url.path=='/api/workspace/proposals' and user['role'] in ('trainer','trainee'):
+            path, _, _ = self.data_context()
+            with closing(connect(path)) as db, db:
+                db.execute('begin')
+                return self.send(200, plan_reviews.participant_offers(db, user))
+        if url.path=='/api/workspace/shortfalls' and user['role'] in ('trainer','trainee'):
+            try:
+                return self.workspace_shortfalls(user)
+            except ValueError as err:
+                return self.send(400, {'error':str(err)})
         if url.path=='/api/notices' and user['role']=='trainee':
             path, _, as_of = self.data_context()
             with closing(connect(path)) as db:
@@ -154,6 +196,7 @@ class Handler(BaseHTTPRequestHandler):
                 dates=[block for year in years for block in blocks(year,seed,cal)]
                 sessions=[dict(slot,title=COURSES[slot['course_id']-1],trainer=f"Trainer {slot['trainer_id']}")
                           for block in dates for slot in session_slots(block,range(1,5))]
+                sessions.sort(key=lambda slot: (slot['start'], slot['trainer_id']))
                 return self.send(200,dict(seed=seed,years=years,drivers=drivers,blocks=dates,sessions=sessions,
                     io=dict(driver=dict(labels=[SHIFTS,NATIONS],training=encode(reference(0)[:1])[0].tolist(),samples=dr),
                             calendar=dict(labels=[['Week 1','Week 2'],WEEKDAYS],training=encode(reference_calendar(0)[:1])[0].tolist(),samples=cal)),
@@ -162,6 +205,21 @@ class Handler(BaseHTTPRequestHandler):
         path, scenario, as_of = self.data_context()
         db=connect(path)
         try:
+            if url.path=='/api/agent-log':
+                cursor = parse_qs(url.query).get('before')
+                events = rows(db, 'select id,ts,kind,detail from decision '
+                              + ('where id<? ' if cursor else '') + 'order by id desc limit 41',
+                              (int(cursor[0]),) if cursor else ())
+                return self.send(200, dict(events=events[:40], next=events[39]['id'] if len(events)>40 else None))
+            if url.path=='/api/plan/reviews':
+                with db:
+                    db.execute('begin')
+                    return self.send(200, plan_reviews.admin_reviews(db))
+            if url.path=='/api/plan/options':
+                pid = parse_qs(url.query).get('id', [''])[0]
+                with db:
+                    db.execute('begin')
+                    return self.send(200, plan_reviews.override_options(db, pid, as_of))
             if url.path=='/api/moirai':
                 try:
                     snapshot=date.fromisoformat(as_of)
@@ -185,24 +243,23 @@ class Handler(BaseHTTPRequestHandler):
             snapshot = date.fromisoformat(as_of)
             with db:
                 db.execute('begin')
-                projection, forecast_error = None, None
-                try:
-                    if getattr(self.server, 'preview', False):
-                        raise ForecastUnavailable('Open the local app for Moirai forecasts and redistribution.')
-                    projection = project(db, review, snapshot)
-                except ForecastUnavailable as err:
-                    forecast_error = str(err)
-                targets,curve=tracking(db,cutoff,projection,observed_only=projection is None)
+                targets,curve,projection,forecast_error=self.tracking_state(db,review,snapshot)
                 payload = dict(targets=targets,curve=curve,date=cutoff,snapshot=as_of,scenario=scenario,
                     forecast=projection.metadata if projection else None,forecast_error=forecast_error,
+                    shortfalls=training_shortfalls(targets),
                     mode=planner_mode(),
                     audit=rows(db,'select * from decision order by id desc limit 60'),
                     pending=db.execute('select count(*) from calendar_queue where revision>synced').fetchone()[0],
                     sessions=calendar_sessions(db,review.year),
-                    plans=rows(db,"select * from plan where cutoff=? and state='offered' and forecast_key=? order by score desc limit 12",
+                    plans=rows(db,"""select p.* from plan p where p.cutoff=? and p.state='offered'
+                        order by exists (select 1 from decision where kind='admin_override' and json_extract(detail,'$.id')=p.id) desc,
+                        (p.forecast_key=?) desc, p.score desc, p.rowid desc limit 12""",
                                (cutoff,projection.key)) if projection else [])
-            self.send(200,payload)
+                for plan in payload['plans']:
+                    plan['changes'] = plan_reviews.describe_actions(db, json.loads(plan['actions']))
+            return self.send(200,payload)
         except ValueError as err:self.send(400,{'error':str(err)})
+        except ForecastUnavailable as err:self.send(503,{'error':str(err)})
         finally:db.close()
     def forecast_or_trainee_action(self, user):
         route = self.path
@@ -291,6 +348,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(400,{'error':str(err)})
         if self.path in ('/api/trainee/calendar-sync', '/api/forecast-message', '/api/moirai-message'):
             return self.forecast_or_trainee_action(user)
+        if self.path=='/api/workspace/proposals/respond' and user['role'] in ('trainer','trainee'):
+            try:
+                size=int(self.headers.get('Content-Length','0'))
+                if not 0<size<=4096:raise ValueError('Invalid request size')
+                body=json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):raise ValueError('Enter a JSON object.')
+                path, _, _ = self.data_context()
+                with closing(connect(path)) as db, db:
+                    db.execute('begin immediate')
+                    plan_reviews.respond(db,body.get('id'),user,body.get('response'))
+                return self.send(200,{'recorded':True})
+            except ValueError as err:
+                return self.send(400,{'error':str(err)})
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})
         if self.path=='/api/scenario':
             try:
@@ -310,13 +380,19 @@ class Handler(BaseHTTPRequestHandler):
             size=int(self.headers.get('Content-Length','0'))
             if not 0<size<=4096:raise ValueError('Invalid request size')
             body=json.loads(self.rfile.read(size))
+            if not isinstance(body, dict):raise ValueError('Enter a JSON object.')
             db.execute('begin immediate')
             if self.path=='/api/plan':
                 cutoff=body['date']
                 if cutoff<as_of:raise ValueError('Choose the snapshot date or later to plan.')
                 result=propose(db,cutoff,body.get('n',6),as_of)
             elif self.path=='/api/accept':
-                accept(db,body['id'],as_of); result={'accepted':True}
+                accept(db,body['id'],as_of,user.get('subject')); result={'accepted':True}
+            elif self.path=='/api/plan/offer':
+                plan_reviews.offer(db,body.get('id'),as_of,user.get('subject')); result={'offered':True}
+            elif self.path=='/api/plan/override':
+                pid=plan_reviews.override(db,body.get('id'),body.get('actions'),body.get('reason'),as_of,user.get('subject'))
+                result={'id':pid}
             elif self.path=='/api/sync':result={'synced':publish(db)}
             else:raise ValueError('Unknown route')
             db.commit();self.send(200,result)

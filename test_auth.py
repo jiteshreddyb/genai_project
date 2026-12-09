@@ -12,7 +12,7 @@ from app import Handler,ROOT
 import auth
 import logins
 from engine import connect, init
-from moirai_forecast import Projection
+from moirai_forecast import ForecastUnavailable, Projection
 
 class Roles(unittest.TestCase):
     def setUp(self):
@@ -75,6 +75,36 @@ class Roles(unittest.TestCase):
             self.db.execute('delete from login_session')
         _, workspace = self.call('/api/workspace','trainee')
         self.assertEqual(workspace['alerts'], [])
+    def test_shortfalls_match_admin_view_and_are_scoped_to_the_signed_in_user(self):
+        endpoint = '/api/workspace/shortfalls?entity=2'
+        self.assertEqual(self.call(endpoint)[0], 401)
+        assigned = {tuple(row) for row in self.db.execute("""
+            select distinct a.driver_id, s.course_id from attendance a
+            join session s on s.id=a.session_id
+            where s.trainer_id=1 and a.status!='cancelled' and s.start like '2026-%'
+        """)}
+        projection = Projection(date(2026, 11, 26), ((.5,)*4, (.7,)*4, (.9,)*4), 'Zero-shot')
+        for basis in ('forecast', 'bookings'):
+            with self.subTest(basis=basis), patch('app.project', return_value=projection,
+                    side_effect=None if basis == 'forecast' else ForecastUnavailable('Model unavailable')):
+                code, admin = self.call('/api/state', 'admin')
+                self.assertEqual(code, 200)
+                self.assertTrue(admin['shortfalls'])
+                self.assertTrue(all(row['gap'] > 0 for row in admin['shortfalls']))
+                for role, in_scope in (
+                    ('trainer', lambda row: (row['driver_id'], row['course_id']) in assigned),
+                    ('trainee', lambda row: row['driver_id'] == 1),
+                ):
+                    with self.db:
+                        self.db.execute('delete from login_session')
+                    code, personal = self.call(endpoint, role)
+                    self.assertEqual(code, 200)
+                    self.assertEqual(personal['basis'], basis)
+                    expected = [row for row in admin['shortfalls'] if in_scope(row)]
+                    self.assertLess(len(expected), len(admin['shortfalls']))
+                    self.assertEqual(personal['shortfalls'], expected)
+                with self.db:
+                    self.db.execute('delete from login_session')
     def test_password_login_for_each_role(self):
         for role in ('admin', 'trainer', 'trainee'):
             entity = None if role == 'admin' else 1

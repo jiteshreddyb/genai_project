@@ -9,16 +9,17 @@ import re
 from tempfile import TemporaryDirectory
 
 from disruptions import PROFILES
-from engine import calendar_years, connect, init
+from engine import calendar_years, connect, init, init_plan_reviews
 from simulate import generate
 
 
 def selected(base):
     """Resolve the active dataset once at the start of a request."""
-    with closing(connect(base)) as db:
+    with closing(connect(base)) as db, db:
         row = db.execute("SELECT value FROM setting WHERE key='active_scenario'").fetchone()
-    if row is None:
-        return base, None
+        if row is None:
+            ensure_plan_reviews(db)
+            return base, None
     scenario = json.loads(row[0])
     key = scenario['id']
     if not re.fullmatch('[0-9a-f]{64}', key):
@@ -26,7 +27,14 @@ def selected(base):
     path = Path(base).parent / f'{Path(base).name}.{key}.sqlite'
     if not path.is_file():
         raise RuntimeError('The active scenario database is missing.')
+    with closing(connect(path)) as db, db:
+        ensure_plan_reviews(db)
     return path, scenario
+
+
+def ensure_plan_reviews(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='plan_review'").fetchone():
+        init_plan_reviews(db)
 
 
 def activate(base, snapshot, body):
@@ -45,7 +53,7 @@ def activate(base, snapshot, body):
         if not isinstance(profile, str) or profile not in (*PROFILES, 'none'):
             raise ValueError('Choose Routine, Stress or No disruptions.')
         years = calendar_years(registry)
-        identity = ['v3', years, snapshot, seed, profile]
+        identity = ['v4', years, snapshot, seed, profile]
         key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         base = Path(base)
         path = base.parent / f'{base.name}.{key}.sqlite'

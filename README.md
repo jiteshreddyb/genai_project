@@ -14,7 +14,9 @@ test -f dual_vae_scenario.sqlite || python simulate.py dual_vae_scenario.sqlite 
 python app.py
 ```
 
-Open http://127.0.0.1:8765. Review the driver progress table, leave the review date at November 26, 2026, and select **Generate options**. Compare projected hours recovered, burden differences and specific driver changes. **Accept option** commits a single plan and queues calendar updates. **Sync approved changes to Google** publishes the affected sessions. Affected trainers see approved alerts in their workspace. The server uses the local database file for persistence. To run a disposable demonstration, copy vae_scenario.sqlite and use `python3 app.py --db demo.sqlite`.
+Open http://127.0.0.1:8765. In **Sampler & Hard Constraint Checker**, use **Generate options** and compare the projected hours recovered, burden differences and driver changes. Use **Send for review** to offer a draft in the affected driver and trainer workspaces. Each affected participant can approve or decline. A move between trainers goes to both trainers for review. After all participants approve, use **Apply to calendar** to save the bookings and queue calendar updates. **Sync approved changes to Google** publishes the affected sessions.
+
+Use **Manual override** to add, remove or replace proposed changes and record the reason for the revision. The revised draft goes through the same constraint checks. Send it for fresh review before applying it. To run a disposable demonstration, copy vae_scenario.sqlite and use `python3 app.py --db demo.sqlite`.
 
 The first forecast downloads the Salesforce checkpoint. If the model is unavailable or the scenario lacks sufficient attendance history, the dashboard shows booked hours and observed progress. Forecast messages and planning become available once a Moirai forecast can be made. The offline sampler can generate plans without an OpenAI key while still using Moirai for scoring.
 
@@ -100,7 +102,7 @@ python3 -m unittest -v
 
 Tests cover reproducible generation, the forecast calculation, fabricated references, capacity, rest, fairness, load-balancing moves, approval idempotence, the dashboard handlers and calendar conflict retries. External provider tests use controlled responses. Six injected invalid references cover driver, slot, trainer, course, window and move source. This test suite measures detection on those examples only.
 
-SQLite decision records retain model selections, rejected candidates, validation reasons, rank order, approvals, sync results and errors. The dashboard displays the latest 60 entries; the entire history is queryable with `SELECT * FROM decision ORDER BY id`. The local log is editable by anyone with database write access. schema.sql defines the simulation schema, rebuild.sql restores the original dataset, and app startup initializes planner tables.
+The admin **Agent Log** shows model selections, constraint results, ranked candidates, manual overrides, participant responses and calendar application. Use **Load older entries** to browse the active scenario’s log. The same records are available in the SQLite `decision` table.
 
 ## Source map
 
@@ -109,6 +111,7 @@ SQLite decision records retain model selections, rejected candidates, validation
 | simulate.py / attendance_stream.py | Seeded scenario generation and chronological replay |
 | engine.py | Forecasting, constrained action catalog, validation, scoring and burden |
 | planner.py | Multi-sample proposals, feedback, alerts and approval |
+| plan_reviews.py | Scoped proposal reviews and manual plan revisions |
 | integrations.py | OpenAI and Google Calendar HTTP adapters |
 | app.py / dashboard.html | Local API and trainer workbench |
 | test_project.py | Repeatable checks using isolated copies of the database |
@@ -125,7 +128,7 @@ The reference generator shuffles five equally represented nationalities across a
 
 Open the admin **VAE Generator**, enter any seed from 0 to 4294967295 or click **Random seed**, and select **Routine**, **Stress** or **None**. **Generate & activate** saves the generated roster, annual targets, class calendar, trainee assignments and observed attendance. Refresh an existing trainer or trainee workspace to see the active classes. Seed, profile and attendance snapshot identify a saved scenario. Selecting the same inputs reopens that scenario with its saved changes. **Restore original scenario** switches back to the original database. The admin lab also shows the decoder inputs and generated roster. Each fresh two-year scenario has 40 drivers and 48 course blocks, with four sessions per block across two weekdays. Generating the same seed after upgrading creates a new scenario with the spread-out layout.
 
-Run python3 calendar_vae.py to retrain the calendar VAE. It learns from 80 synthetic years, selects weights on 10 validation years and compares its raw samples against 10 held-out years. The model samples the week within a two-week period and a weekday. Each month's first period is reserved for Defensive driving and its second for Hazard response. Trainer allocation and times follow scheduling rules. The first and last blocks use the first and last weekdays of each year. The lab shows both sampled and final dates.
+Run `python3 calendar_vae.py` to retrain the calendar VAE. It learns from 80 synthetic years, selects weights on 10 validation years and compares its raw samples against 10 held-out years. The VAE samples a weekday and selects one of each course's two eligible weeks as the reference date. The scheduler alternates Defensive driving and Hazard response across four teaching weeks, switching which course starts each month. Each date has two trainer sessions. The calendar starts on the first weekday of January and ends on the last weekday of December. The lab shows the sampled reference date and both scheduled dates.
 
 ## Local sign-in
 

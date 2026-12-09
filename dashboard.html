@@ -52,6 +52,12 @@ svg text { fill: var(--muted); }
 .chart-legend li::before { content: ""; display: inline-block; width: 1.4rem; margin-right: 6px; vertical-align: middle; border-top: 3px solid var(--series-color); }
 .chart-legend .dashed::before { border-top-style: dashed; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+dialog { width: min(620px, calc(100% - 28px)); max-height: 85vh; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: inherit; }
+dialog::backdrop { background: #14273d66; }
+#overrideForm { display: block; }
+#overrideForm label { display: flex; margin-block: 12px; }
+#overrideForm :is(select, textarea) { max-width: 100%; }
+#overrideActions button { margin: 4px 0 4px 8px; }
 </style>
 <body class="workspace">
 <header class="workspace-header">
@@ -64,8 +70,9 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   <a href="#tracking" id="trackingLink">Tracking Engine</a>
   <a href="#redistribution" id="redisLink">Sampler &amp; Hard Constraint Checker</a>
   <a href="#calendar" id="homeLink">Training calendar</a>
+  <a href="#agent-log" id="agentLogLink">Agent Log</a>
 </nav>
-<h1 id="pageTitle">VAE Generator</h1>
+<h1 id="pageTitle">Tracking Engine</h1>
 <div class="review"><label>Review date <input id="date" type="date"></label><span id="snapshot"></span></div>
 <div id="vaePanel" hidden><section class="card"><h2>Generate a training scenario</h2>
 <p>Generate driver rosters, targets, class assignments and attendance for the training calendars. The active scenario is shared by admins, trainers and trainees.</p>
@@ -78,7 +85,7 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 </form>
 <p id="activeScenario" role="status"></p>
 <p id="vaeSummary" role="status"></p><div class="grid"><div><h3>Generated drivers</h3><small>Sample latent vectors → decode shift and nationality → fill 20 places per shift.</small><div class="scroll table-scroll" id="vaeDrivers"></div></div>
-<div><h3>Generated calendar</h3><small>Each course gets a separate period each month. The scheduler anchors the first and last blocks to weekdays, then spreads four trainer sessions across two weekdays, with 12 seats per session.</small><div class="scroll table-scroll" id="vaeCalendar"></div></div></div>
+<div><h3>Generated calendar</h3><small>The two courses alternate across four teaching weeks. The course that opens the month switches each month. Each course has two dates and two trainer sessions per date.</small><div class="scroll table-scroll" id="vaeCalendar"></div></div></div>
 <h3>Two-year generated schedule</h3><p>Browse the classes and see which were cancelled.</p>
 <training-calendar id="generatedCalendar"></training-calendar>
 <h3>VAE inputs and outputs</h3><p>The encoder learns from a seven-value one-hot row. To generate a new row, the decoder takes two sampled numbers (z) and outputs a probability for each category.</p><label>Model <select id="ioModel"><option value="driver">Driver roster</option><option value="calendar">Calendar</option></select></label><label>Generated row <select id="ioRow"></select></label><div id="ioDetails" class="table-scroll"></div>
@@ -87,9 +94,16 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 <training-calendar id="calendar" planning></training-calendar></section>
 <section class="card"><h2>Annual progress</h2><div id="actual" class="stat"></div><p id="risk"></p><svg id="chart" viewBox="0 0 480 160" role="img" aria-label="Cumulative actual and annual target hours"></svg><small>January → December · Blue = actual · Dashed slate = target pace</small></section>
 <section class="card"><h2>Driver progress</h2><div class="scroll table-scroll" id="drivers"></div></section>
-<section class="card"><h2>Decision history</h2><div class="scroll table-scroll" id="audit"></div></section></div><div id="redisPanel" hidden><section class="card"><h2>Redistribution planner</h2><p id="plannerRisk" role="status"></p><p>Generate and rank candidate plans for drivers with a forecast shortfall. The agent can use spare seats, move bookings to less crowded classes, or open classes in qualified trainer windows. Each candidate is checked for capacity, driver availability, trainer availability and shift rest buffers. Approval updates the roster and queues the affected calendar events.</p><label>Samples <input id="n" type="number" value="6" min="1" max="24" style="width:68px"></label><button id="generate" disabled>Generate options</button><p id="queue"></p><button id="sync" class="outline-button">Sync approved changes to Google</button></section>
-<section class="card"><h2>Trainer alerts &amp; ranked options</h2><div id="plans"></div></section>
+</div><div id="redisPanel" hidden><section class="card"><h2>Redistribution planner</h2><p id="plannerRisk" role="status"></p><p>Generate plans for forecast shortfalls, then offer a draft to the affected drivers and trainers. Once everyone approves, apply the plan to update bookings and queue Google Calendar changes.</p><label>Samples <input id="n" type="number" value="6" min="1" max="24" style="width:68px"></label><button id="generate" disabled>Generate options</button><p id="queue"></p><button id="sync" class="outline-button">Sync approved changes to Google</button></section>
+<section class="card"><h2>Ranked drafts</h2><div id="plans"></div></section>
+<section class="card"><h2>Participant review</h2><button id="refreshReviews" type="button" class="outline-button">Refresh responses</button><div id="reviews"></div></section>
 <section class="card"><h2>Latest sampling run</h2><div id="validation" class="table-scroll"></div></section></div><div id="trackingPanel" hidden>
+<section class="card">
+  <h2>Training shortfalls</h2>
+  <label>Driver <select id="driverFilter"></select></label><label>Course <select id="courseFilter"></select></label>
+  <p id="shortfallSummary" role="status">Loading shortfalls…</p>
+  <div class="scroll table-scroll" id="shortfalls"></div>
+</section>
 <section class="card"><h2>Monthly training hours across both years</h2>
 <p id="seriesNote"></p>
 <svg id="seriesChart" viewBox="0 0 800 245" role="img" aria-label="Monthly completed hours, booked hours, and target pace"></svg>
@@ -100,7 +114,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 </ul>
 <details><summary>Monthly values</summary><div class="scroll table-scroll" id="seriesTable"></div></details>
 </section><section class="card"><h2>Completion and year-end forecast</h2>
-<label>Driver <select id="driverFilter"></select></label><label>Course <select id="courseFilter"></select></label>
 <div class="metrics" id="trackingMetrics"></div>
 <svg id="trend" viewBox="0 0 720 230" role="img" aria-label="Cumulative training hours over the selected year"></svg>
 <p><small>Blue · completed hours &emsp; Dashed slate · target pace &emsp; Dashed indigo · forecast</small></p>
@@ -120,8 +133,29 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
   <p id="moiraiDraftStatus" role="status"></p>
   <p id="moiraiDraftText" style="white-space:pre-line"></p>
 </section>
-<section class="card"><h2>Shortfall by driver and course</h2><div class="scroll table-scroll" id="shortfalls"></div></section></div><div id="status" role="status"></div></main>
+</div>
+<div id="agentLogPanel" hidden>
+  <section class="card"><h2>Agent decisions and review history</h2>
+  <button id="refreshLog" type="button" class="outline-button">Refresh log</button>
+  <p id="agentLogStatus" role="status"></p><div id="agentLogEntries"></div>
+  <button id="moreLog" type="button" class="outline-button" hidden>Load older entries</button></section>
+</div>
+<dialog id="overrideDialog" aria-labelledby="overrideTitle">
+  <h2 id="overrideTitle">Manual override</h2>
+  <form id="overrideForm">
+    <ul id="overrideActions"></ul>
+    <label>Driver <select id="overrideDriver"></select></label>
+    <label>Schedule change <select id="overrideChoice"></select></label>
+    <button id="stageOverride" type="button" class="outline-button">Add or replace driver change</button>
+    <label>Reason <textarea id="overrideReason" rows="3" maxlength="300" required></textarea></label>
+    <p id="overrideStatus" role="status"></p>
+    <button id="saveOverride" type="submit">Save revised draft</button>
+    <button id="cancelOverride" type="button" class="outline-button">Cancel</button>
+  </form>
+</dialog>
+<div id="status" role="status"></div></main>
 <script src="/training-calendar.js"></script>
+<script src="/agent-workspace.js"></script>
 <script>
 const el=id=>document.getElementById(id),esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const table=(heads,rs)=>'<table><thead><tr>'+heads.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+rs.map(r=>'<tr>'+r.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
@@ -130,16 +164,21 @@ function message(s){el('status').textContent=s;el('status').style.display='block
 el('signout').onclick=()=>run(async()=>{await fetch('/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});location.href='/'});
 let trackingState;
 function switchTab(){
- const tracking=location.hash==='#tracking';
  const redis=location.hash==="#redistribution";
+ const vae=location.hash==='#vae';
+ const agentLog=location.hash==='#agent-log';
+ const calendar=location.hash==='#calendar';
+ const tracking=!redis && !vae && !calendar && !agentLog;
  el("redisPanel").hidden=!redis;
- const vae=!tracking && !redis && location.hash!=='#calendar';
- el('trackingPanel').hidden=!tracking;el('vaePanel').hidden=!vae;el('homePanel').hidden=tracking||vae||redis;
- el('date').parentElement.hidden=vae;el('date').parentElement.style.display=vae?'none':'';el('snapshot').hidden=vae;
- el('pageTitle').textContent=tracking?'Tracking Engine':vae?'VAE Generator':redis?'Sampler & Hard Constraint Checker':'Training calendar';
- for(const [id,active] of [['trackingLink',tracking],['homeLink',!tracking&&!vae&&!redis],['redisLink',redis],['vaeLink',vae]]){if(active)el(id).setAttribute('aria-current','page');else el(id).removeAttribute('aria-current')}
+ el('trackingPanel').hidden=!tracking;el('vaePanel').hidden=!vae;el('homePanel').hidden=!calendar;
+ el('agentLogPanel').hidden=!agentLog;
+ el('date').parentElement.hidden=vae||agentLog;el('snapshot').hidden=vae||agentLog;
+ el('pageTitle').textContent=tracking?'Tracking Engine':vae?'VAE Generator':redis?'Sampler & Hard Constraint Checker':agentLog?'Agent Log':'Training calendar';
+ for(const [id,active] of [['trackingLink',tracking],['homeLink',calendar],['redisLink',redis],['vaeLink',vae],['agentLogLink',agentLog]]){if(active)el(id).setAttribute('aria-current','page');else el(id).removeAttribute('aria-current')}
+ if(redis)run(loadReviews);
+ if(agentLog)run(()=>loadAgentLog());
 }
-window.addEventListener('hashchange',switchTab);switchTab();
+window.addEventListener('hashchange',switchTab);
 function trackingFilters(s){
  trackingState=s;
  for(const [id,key,label,all] of [['driverFilter','driver_id','name','All drivers'],['courseFilter','course_id','title','All courses']]){
@@ -154,8 +193,24 @@ function renderTracking(){
  el('traineeDraftStatus').textContent='';
  el('traineeDraftText').textContent='';
  el('traineeDraftPanel').hidden=!s.forecast||!el('driverFilter').value;
- const rows=s.targets.filter(r=>(!el('driverFilter').value||r.driver_id==el('driverFilter').value)&&(!el('courseFilter').value||r.course_id==el('courseFilter').value));
- if(!rows.length||!rows[0].curve){el('modelNote').textContent='Restart the updated Python server to load tracking curves.';return}
+ const driver=el('driverFilter').value,course=el('courseFilter').value;
+ const matches=r=>(!driver||String(r.driver_id)===driver)&&(!course||String(r.course_id)===course);
+ const rows=s.targets.filter(matches),shortfalls=s.shortfalls.filter(matches);
+ const basis=s.forecast?'Moirai year-end forecast':'Completed hours plus current bookings';
+ const gapLabel=s.forecast?'Projected gap (h)':'Uncovered hours';
+ const gap=shortfalls.reduce((sum,r)=>sum+r.gap,0);
+ const count=new Set(shortfalls.map(r=>r.driver_id)).size;
+ el('shortfallSummary').textContent=basis+' · '+(count
+   ? `${count} ${count===1?'driver':'drivers'} · ${gap.toLocaleString(undefined,{maximumFractionDigits:2})} ${s.forecast?'projected missing hours':'uncovered hours'}`
+   : 'No shortfalls for this selection.');
+ el('shortfalls').innerHTML=shortfalls.length?table(['Driver','Course','Target (h)','Completed (h)',s.forecast?'Moirai forecast (h)':'Booked (h)',gapLabel],
+   shortfalls.map(r=>[r.name,r.title,r.target,r.completed,s.forecast?r.forecast:r.booked,r.gap])):'';
+ el('trend').hidden=!rows.length;
+ if(!rows.length){
+   el('trackingMetrics').replaceChildren();
+   el('modelNote').textContent='No training targets match this selection.';
+   return;
+ }
  const total=k=>rows.some(r=>r[k]===null)?null:rows.reduce((n,r)=>n+r[k],0);
  const hours=n=>n===null?'—':Number(n.toFixed(1)).toLocaleString();
  el('trackingMetrics').innerHTML=[['Annual target',total('hours')],['Completed',total('actual')],['Moirai year-end forecast',total('forecast')],['Projected shortfall',total('gap')]].map(([l,v])=>'<div>'+l+'<strong>'+hours(v)+(v===null?'':' h')+'</strong></div>').join('');
@@ -174,7 +229,6 @@ function renderTracking(){
  el('modelNote').textContent=s.forecast
    ? s.forecast.variant+' Moirai forecast from '+s.forecast.anchor+'. Booked hours use the team’s median attendance for their week. Beyond week four, the projection carries forward the week-four rate.'+(s.forecast.note?' '+s.forecast.note:'')
    : s.forecast_error;
- el('shortfalls').innerHTML=table(['Driver','Course','Target h','Completed h','Moirai forecast h','Gap h','Outlook'],rows.sort((a,b)=>b.gap-a.gap).map(r=>[r.name,r.title,r.hours,r.actual,hours(r.forecast),hours(r.gap),r.gap===null?'Forecast unavailable':r.gap>0?'At risk':'On track']));
 }
 async function load(){let d=el('date').value;const s=await api('/api/state'+(d?'?date='+d:''));if(d!==el('date').value)return;trackingFilters(s);el('date').value=s.date;el('snapshot').textContent='Attendance snapshot '+s.snapshot;el('mode').textContent=s.mode;const t=s.targets, sum=k=>t.reduce((a,b)=>a+b[k],0);el('actual').textContent=sum('actual')+' / '+sum('hours')+' hours';el('risk').textContent=s.forecast?new Set(t.filter(x=>x.gap>0).map(x=>x.driver_id)).size+' drivers below Moirai forecast target · '+sum('gap').toFixed(1)+' projected missing hours':s.forecast_error;
 el('generate').disabled=!s.forecast||s.date<s.snapshot;
@@ -188,8 +242,9 @@ if(last){
  const summary=reason?'<p>'+esc(reason)+' · '+detail.attempted+' of '+detail.requested+' candidates attempted</p>':'';
  el('validation').innerHTML=summary+(detail.results?.length?table(['Candidate','Result','Score or reason'],detail.results.map((r,i)=>[i+1,r.status,r.reason??r.score])):last.kind==='no_options'?'No eligible changes for this review date.':'See ranked options and decision history.');
 }else el('validation').textContent='Generate options to see validation results.';
-el('queue').textContent=s.pending+' calendar events awaiting sync';el('sync').disabled=!s.pending;el('plans').innerHTML=s.plans.map((p,i)=>'<article><b>Option '+(i+1)+' · Score '+esc(p.score)+'</b><p>'+esc(p.alert)+'</p><ul>'+JSON.parse(p.actions).map(a=>{let d=t.find(r=>r.driver_id===a.driver),slot=s.sessions.find(r=>r.id===a.slot);return '<li>'+esc(d.name)+' — '+esc(slot?((a.from?'move from #'+a.from+' to ':'book ')+'#'+slot.id+', '+slot.title+', '+slot.start):('reserve '+t.find(r=>r.course_id===a.course).title+', trainer #'+a.trainer+', '+a.start))+'</li>'}).join('')+'</ul><button data-accept="'+esc(p.id)+'">Accept option</button></article>').join('')||'Generate options to review proposed changes.';
-el('audit').innerHTML=s.audit.map(r=>'<details><summary>'+esc(r.ts+' UTC · '+r.kind)+'</summary><pre>'+esc(JSON.stringify(JSON.parse(r.detail),null,2))+'</pre></details>').join('')||'No decisions recorded yet.'}
+el('queue').textContent=s.pending+' calendar events awaiting sync';el('sync').disabled=!s.pending;
+el('plans').innerHTML=s.plans.map((p,i)=>'<article><b>Option '+(i+1)+' · Score '+esc(p.score)+'</b><p>'+esc(p.alert)+'</p>'+changeList(p.changes)+
+ '<button data-offer="'+esc(p.id)+'">Send for review</button> <button class="outline-button" data-override="'+esc(p.id)+'">Manual override</button></article>').join('')||'Generate options to review proposed changes.';}
 async function run(fn){try{await fn()}catch(e){message(e.message)}}
 function renderMonthlySeries(data) {
  const series = data.series;
@@ -318,7 +373,7 @@ async function preview(calendar){
  el('generatedCalendar').setSchedule(calendar);
  el('vaeSummary').textContent='Seed '+data.seed+' · '+data.drivers.length+' drivers · '+data.blocks.length+' course dates · '+data.sessions.length+' sessions';
  el('vaeDrivers').innerHTML=table(['Driver','Shift','Nationality'],data.drivers.map(d=>[d.id,d.shift,d.nationality]));
- el('vaeCalendar').innerHTML=table(['Course','Sampled date','Scheduled date'],data.blocks.map(b=>[b.course===1?'Defensive driving':'Hazard response',b.sampled_date,b.date+(b.boundary?' · weekday anchor':'')]));
+ el('vaeCalendar').innerHTML=table(['Course','Sampled date','First session date','Second session date'],data.blocks.map(b=>[b.course===1?'Defensive driving':'Hazard response',b.sampled_date,...b.dates.map(day=>day+(b.boundary&&day===b.date?' · weekday anchor':''))]));
  el('vaeEval').textContent=Object.entries(data.evaluation).map(([name,r])=>name+' VAE: '+r.training_rosters+' training scenarios, '+r.test_rosters+' held-out scenarios, raw joint distribution distance '+r.total_variation.toFixed(3)+'.').join(' ');
  }catch(e){if(version===previewVersion)el('vaeSummary').textContent=e.message}
 }
@@ -358,10 +413,121 @@ el('vaeForm').onsubmit=e=>{
 };
 el('randomSeed').onclick=()=>{el('vaeSeed').value=crypto.getRandomValues(new Uint32Array(1))[0]};
 el('restoreSeed').onclick=()=>activateScenario({default:true});
+function changeList(changes) {
+ return '<ul>'+changes.map(change=>'<li>'+esc(`${change.driver} · ${AgentWorkspace.describeChange(change)}`)+'</li>').join('')+'</ul>';
+}
+async function loadReviews() {
+ const plans=await api('/api/plan/reviews');
+ el('reviews').innerHTML=plans.map(plan=>{
+  const ready=plan.state==='in_review'&&plan.reviewers.every(reviewer=>reviewer.response==='approved');
+  return '<article><strong>'+esc(ready?'Ready to apply':AgentWorkspace.stateLabel(plan))+' · '+esc(plan.cutoff)+'</strong>'+
+   changeList(plan.changes)+table(['Participant','Role','Response'],plan.reviewers.map(r=>[r.name,r.role==='trainee'?'Driver':'Trainer',r.response??(plan.state==='in_review'?'Pending':'Closed')]))+
+   (ready?' <button data-apply="'+esc(plan.id)+'">Apply to calendar</button>':'')+
+   (['in_review','declined'].includes(plan.state)?' <button class="outline-button" data-override="'+esc(plan.id)+'">Manual override</button>':'')+'</article>';
+ }).join('')||'No proposals have been sent for review.';
+}
+let nextLog, logRequest=0;
+async function loadAgentLog(append=false) {
+ const request=++logRequest;
+ el('moreLog').disabled=true;
+ try {
+  const data=await api('/api/agent-log'+(append&&nextLog?'?before='+nextLog:''));
+  if (request!==logRequest)return;
+  const labels={ranked:'Ranked candidates',model_selection:'Model selection',candidate_valid:'Candidate passed constraints',
+   candidate_rejected:'Candidate rejected',plan_sent_for_review:'Sent for participant review',participant_response:'Participant response',
+   admin_override:'Manual override',accepted:'Applied to calendar',provider_error:'Model provider error'};
+  const entries=data.events.map(event=>{
+   const detail=JSON.parse(event.detail);
+   const description=detail.response&&typeof detail.response==='string'?` · ${detail.response}`:detail.reason?` · ${detail.reason}`:'';
+   return '<details><summary>'+esc(`${event.ts} UTC · ${labels[event.kind]??event.kind.replaceAll('_',' ')}${description}`)+
+    '</summary><pre>'+esc(JSON.stringify(detail,null,2))+'</pre></details>';
+  }).join('');
+  if(append)el('agentLogEntries').insertAdjacentHTML('beforeend',entries);
+  else el('agentLogEntries').innerHTML=entries;
+  nextLog=data.next;
+  el('agentLogStatus').textContent=entries?'':'No decisions recorded yet.';
+  el('moreLog').hidden=!nextLog;
+ } finally {
+  if(request===logRequest)el('moreLog').disabled=false;
+ }
+}
+el('refreshLog').onclick=()=>run(()=>loadAgentLog());
+el('moreLog').onclick=()=>run(()=>loadAgentLog(true));
+el('refreshReviews').onclick=()=>run(loadReviews);
+
+let revision;
+function renderOverrideActions() {
+ el('overrideActions').innerHTML=revision.selected.map(({change},i)=>'<li>'+esc(`${change.driver} · ${AgentWorkspace.describeChange(change)}`)+
+  ' <button class="outline-button" type="button" data-remove="'+i+'">Remove</button></li>').join('');
+ el('saveOverride').disabled=revision.selected.length===0;
+}
+function renderOverrideChoices() {
+ const choices=revision.choices.flatMap((choice,i)=>String(choice.change.driver_id)===el('overrideDriver').value?[new Option(AgentWorkspace.describeChange(choice.change),i)]:[]);
+ el('overrideChoice').replaceChildren(...choices);
+ el('stageOverride').disabled=!choices.length;
+}
+async function openOverride(id) {
+ const data=await api('/api/plan/options?id='+encodeURIComponent(id));
+ revision={id,choices:data.choices,selected:data.actions.map((action,i)=>({action,change:data.changes[i]}))};
+ const drivers=new Map(data.choices.map(({change})=>[change.driver_id,change.driver]));
+ el('overrideDriver').replaceChildren(...Array.from(drivers,([id,name])=>new Option(name,id)));
+ el('overrideReason').value='';
+ el('overrideStatus').textContent='A revised draft needs fresh approval from the affected drivers and trainers.';
+ renderOverrideActions();
+ renderOverrideChoices();
+ el('overrideDialog').showModal();
+}
+el('overrideDriver').onchange=renderOverrideChoices;
+el('overrideActions').onclick=event=>{
+ if(event.target.dataset.remove===undefined)return;
+ revision.selected.splice(Number(event.target.dataset.remove),1);
+ renderOverrideActions();
+};
+el('stageOverride').onclick=()=>{
+ const choice=revision.choices[Number(el('overrideChoice').value)];
+ const index=revision.selected.findIndex(({change})=>change.driver_id===choice.change.driver_id);
+ if(index>=0)revision.selected[index]=choice;
+ else if(revision.selected.length<8)revision.selected.push(choice);
+ else {el('overrideStatus').textContent='A proposal can include up to eight drivers.';return;}
+ renderOverrideActions();
+};
+el('cancelOverride').onclick=()=>el('overrideDialog').close();
+el('overrideForm').onsubmit=async event=>{
+ event.preventDefault();
+ const controls=[...el('overrideForm').elements];
+ const disabled=controls.map(control=>control.disabled);
+ controls.forEach(control=>control.disabled=true);
+ try {
+  await api('/api/plan/override',{id:revision.id,actions:revision.selected.map(item=>item.action),reason:el('overrideReason').value});
+  el('overrideDialog').close();
+  await run(async()=>{await Promise.all([load(),loadReviews()]);message('Revised draft saved. Send it for participant review.');});
+ } catch(error) {
+  el('overrideStatus').textContent=error.message;
+ } finally {
+  controls.forEach((control,i)=>control.disabled=disabled[i]);
+ }
+};
+async function handlePlanAction(event) {
+ const button=event.target.closest('button');
+ if(!button)return;
+ const {offer,apply,override}=button.dataset;
+ button.disabled=true;
+ try {
+  if(override){await openOverride(override);return;}
+  if(offer)await api('/api/plan/offer',{id:offer});
+  if(apply)await api('/api/accept',{id:apply});
+  if(offer||apply){
+   await Promise.all([load(),loadReviews(),...(apply?[loadCalendar()]:[])]);
+   message(apply?'Plan applied. Calendar changes queued.':'Proposal sent to the affected driver and trainer workspaces.');
+  }
+ } finally {
+  button.disabled=false;
+ }
+}
+for(const id of ['plans','reviews'])el(id).onclick=event=>run(()=>handlePlanAction(event));
 el('generate').onclick=()=>run(async()=>{el('generate').disabled=true;message('Sampling and validating schedules…');try{const p=await api('/api/plan',{date:el('date').value,n:Number(el('n').value)});await load();message(p.length+' valid options from this run.')}finally{el('generate').disabled=false}});
-el('plans').onclick=e=>{if(e.target.dataset.accept)run(async()=>{await api('/api/accept',{id:e.target.dataset.accept});await Promise.all([load(),loadCalendar()]);message('Accepted. Calendar changes queued.')})};
 el('sync').onclick=()=>run(async()=>{const r=await api('/api/sync',{});await load();message(r.synced+' events synced.')});
-el('date').onchange=()=>{el('generate').disabled=true;el('plans').replaceChildren();clearMoirai();run(load)};run(load);run(showGeneratedCalendar);
+el('date').onchange=()=>{el('generate').disabled=true;el('plans').replaceChildren();clearMoirai();run(load)};switchTab();run(load);run(showGeneratedCalendar);
 </script>
 </body>
 </html>
