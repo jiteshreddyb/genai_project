@@ -237,7 +237,9 @@ class Workflow(unittest.TestCase):
             self.assertEqual(call('POST','/api/plan',{'date':self.day,'n':1},503)['error'],'Model unavailable')
     def test_reproducible_simulator(self):
         p=self.path.parent/'new.sqlite';q=self.path.parent/'again.sqlite'
-        for dest in [p,q]: generate(dest,2026,2,123,date(2026,11,26), demo_fallout=False)
+        with patch('reschedule.seed_fallout') as seed_fallout:
+            for dest in [p,q]: generate(dest,2026,2,123,date(2026,11,26), demo_fallout=False)
+            seed_fallout.assert_not_called()
         db=engine.connect(p)
         other=engine.connect(q)
         self.addCleanup(db.close)
