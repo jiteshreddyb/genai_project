@@ -1,4 +1,5 @@
 import auth
+from collections import defaultdict
 from contextlib import closing
 import argparse
 from datetime import date
@@ -14,6 +15,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs
 from engine import calendar_series,calendar_sessions,calendar_years,connect,init,tracking,rows,audit,trainer_alerts,annotate_disrupted_classes,training_shortfalls
 from planner import propose,accept,planner_mode
+from engine import group_burden
 import plan_reviews
 import scenarios
 from integrations import publish, publish_trainee, trainee_calendar
@@ -177,6 +179,27 @@ class Handler(BaseHTTPRequestHandler):
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})
         return self.admin_get()
 
+    def login_directory(self, db):
+        preview = getattr(self.server, 'preview', False)
+        usernames = defaultdict(list)
+        if not preview:
+            with closing(connect(self.server.db_path)) as accounts:
+                for account in logins.roster_logins(accounts):
+                    usernames[account['role'], account['entity']].append(account['username'])
+        drivers = rows(db, 'select id,name,shift_group,nationality from driver order by id')
+        trainers = rows(db, 'select id,name from trainer order by id')
+        qualifications = defaultdict(list)
+        for trainer_id, title in db.execute('''select q.trainer_id,c.title from qualification q
+                join course c on c.id=q.course_id order by c.title'''):
+            qualifications[trainer_id].append(title)
+        for trainer in trainers:
+            trainer['courses'] = qualifications[trainer['id']]
+        for role, roster in (('trainee', drivers), ('trainer', trainers)):
+            for member in roster:
+                member['usernames'] = usernames[role, member['id']]
+                member['demo_access'] = preview and member['id'] == 1
+        return dict(drivers=drivers, trainers=trainers, preview=preview)
+
     def admin_get(self):
         url=urlsplit(self.path)
         if url.path=='/':return self.send(200,(ROOT/'dashboard.html').read_bytes(),'text/html; charset=utf-8')
@@ -205,6 +228,16 @@ class Handler(BaseHTTPRequestHandler):
         path, scenario, as_of = self.data_context()
         db=connect(path)
         try:
+            if url.path=='/api/login-directory':
+                with db:
+                    db.execute('begin')
+                    return self.send(200, self.login_directory(db))
+            if url.path=='/api/responsible-ai':
+                with db:
+                    db.execute('begin')
+                    return self.send(200, dict(snapshot=as_of,
+                        years={year: group_burden(db, year) for year in calendar_years(db)},
+                        events=dict(db.execute('select kind,count(*) from decision group by kind'))))
             if url.path=='/api/agent-log':
                 cursor = parse_qs(url.query).get('before')
                 events = rows(db, 'select id,ts,kind,detail from decision '

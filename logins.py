@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from auth import digest, init_auth
-from engine import connect
+from engine import connect, rows
 
 ADMIN_USER = 'admin'
 ADMIN_PASSWORD = 'admin'          # demo credential requested for the project
@@ -36,6 +36,14 @@ def init_logins(db):
         salt TEXT NOT NULL,
         hash TEXT NOT NULL,
         subject TEXT NOT NULL UNIQUE REFERENCES account(subject))""")
+
+
+def roster_logins(db):
+    """List linked portal usernames without loading credential secrets."""
+    if not db.execute("select 1 from sqlite_master where type='table' and name='credential'").fetchone():
+        return []
+    return rows(db, '''select a.role,a.entity,c.username from account a join credential c using(subject)
+        where a.role in ('trainee','trainer') order by c.username collate nocase''')
 
 
 def _hash(password, salt):

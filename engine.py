@@ -244,6 +244,26 @@ def apply_action(db,a,cutoff):
     db.execute("insert into attendance values(?,?,'booked') on conflict(driver_id,session_id) do update set status='booked'",(d,sid))
     return sid
 
+BURDEN_LIMIT = 0.25
+
+
+def group_burden(db, year, affected=()):
+    drivers = rows(db, """select d.id,d.shift_group,d.nationality,count(b.plan_id) accepted
+        from driver d left join burden b on b.driver_id=d.id and b.year=? group by d.id""", (year,))
+    groups = {'shift_group': defaultdict(list), 'nationality': defaultdict(list)}
+    for driver in drivers:
+        count = driver['accepted'] + int(driver['id'] in affected)
+        for field, distribution in groups.items():
+            distribution[driver[field]].append(count)
+    summaries = {}
+    for field, distribution in groups.items():
+        items = [dict(group=name, drivers=len(counts), changes=sum(counts), rate=sum(counts)/len(counts))
+                 for name, counts in sorted(distribution.items())]
+        rates = [item['rate'] for item in items] or [0]
+        summaries[field] = dict(groups=items, gap=max(rates)-min(rates))
+    return dict(summaries, gap=max(summary['gap'] for summary in summaries.values()), limit=BURDEN_LIMIT)
+
+
 def evaluate(db,actions,cutoff,targets,commit_id=None, *, projection=None):
     require(isinstance(actions,list) and 1<=len(actions)<=8,'Plan must contain 1–8 actions')
     lookup={(r['driver_id'],r['course_id']):r for r in targets}
@@ -266,14 +286,8 @@ def evaluate(db,actions,cutoff,targets,commit_id=None, *, projection=None):
             old_day,old_hours=db.execute('select date(start),(unixepoch(end)-unixepoch(start))/3600.0 from session where id=?',(a['from'],)).fetchone()
             recovered -= old_hours * projection.rate_on(old_day)
         gain+=min(t['gap'],recovered)
-    drivers=rows(db,'select d.*,count(b.plan_id) n from driver d left join burden b on d.id=b.driver_id and b.year=? group by d.id',(int(cutoff[:4]),))
-    disparity=0
-    for field in ('shift_group','nationality'):
-        groups=defaultdict(list)
-        for r in drivers:groups[r[field]].append(r['n']+int(r['id'] in seen))
-        rates=[sum(v)/len(v) for v in groups.values()]
-        disparity=max(disparity,max(rates)-min(rates))
-    require(disparity<=.25+1e-9,'Group burden disparity above 0.25 changes per driver')
+    disparity=group_burden(db,int(cutoff[:4]),seen)['gap']
+    require(disparity<=BURDEN_LIMIT+1e-9,f'Group burden disparity above {BURDEN_LIMIT:g} changes per driver')
     added=db.execute('select count(*) from session').fetchone()[0]-before
     score=round(gain+.3*moves-.15*added-disparity,3)
     if commit_id:

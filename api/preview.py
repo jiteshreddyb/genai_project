@@ -43,7 +43,8 @@ def dispatch(path):
     if path in ('/api/plan','/api/accept','/api/plan/offer','/api/plan/override','/api/plan/options','/api/workspace/proposals/respond'):
         return {'error':'Run the local app with Moirai to generate and approve plans.'},503
     if path not in ('/api/me','/api/workspace','/api/workspace/shortfalls','/api/workspace/proposals',
-                    '/api/state','/api/calendar','/api/vae','/api/scenario','/api/plan/reviews','/api/agent-log','/api/sync'):
+                    '/api/state','/api/calendar','/api/vae','/api/scenario','/api/plan/reviews','/api/agent-log','/api/sync',
+                    '/api/responsible-ai','/api/login-directory'):
         return 'Unknown route',404
     if request.method=='POST' and (request.mimetype!='application/json' or request.content_length is None or request.content_length>4096 or (request.headers.get('Origin') and urlsplit(request.headers['Origin']).netloc!=request.host)):return {'error':'Invalid preview request'},403
     if path=='/api/sync':return {'error':'External calendar writes are disabled in this synthetic preview.'},403

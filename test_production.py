@@ -75,6 +75,25 @@ class ProductionPortals(unittest.TestCase):
                 self.assertEqual(self.login(other, role)[0], 401)
                 self.assertEqual(self.login(other, role, role)[0], 403)
                 self.assertEqual(self.call(other, '/api/me', cookie=token)[0], 401)
+                for endpoint in ('/api/responsible-ai', '/api/login-directory'):
+                    self.assertEqual(self.call(host, endpoint)[0], 401)
+                    self.assertEqual(self.call(host, endpoint, cookie=token)[0], 200 if role == 'admin' else 403)
+                if role == 'admin':
+                    directory = json.loads(self.call(host, '/api/login-directory', cookie=token)[2])
+                    self.assertEqual(len(directory['drivers']), 40)
+                    self.assertEqual(directory['drivers'][0]['usernames'], ['trainee'])
+                    self.assertEqual(directory['drivers'][1]['usernames'], [])
+                    self.assertEqual(directory['trainers'][0]['usernames'], ['trainer'])
+                    self.assertTrue(directory['trainers'][0]['courses'])
+                    self.assertEqual(set(directory['drivers'][0]),
+                                     {'id', 'name', 'shift_group', 'nationality', 'usernames', 'demo_access'})
+                    self.assertEqual(set(directory['trainers'][0]),
+                                     {'id', 'name', 'courses', 'usernames', 'demo_access'})
+                    evidence = json.loads(self.call(host, '/api/responsible-ai', cookie=token)[2])
+                    self.assertEqual(set(evidence['years']), {'2026', '2027'})
+                    for year in evidence['years'].values():
+                        self.assertEqual(year['limit'], 0.25)
+                        self.assertEqual(sum(row['drivers'] for row in year['shift_group']['groups']), 40)
                 if host == 'portal':
                     wrong_role = 'trainer' if role == 'trainee' else 'trainee'
                     code, denied_headers, _ = self.login(host, role, wrong_role)

@@ -63,6 +63,9 @@ class Workflow(unittest.TestCase):
         with self.db:
             self.db.execute("insert into plan(id,state) values('prior','accepted')")
             self.db.executemany("insert into burden values(?,2026,'prior')", [(driver,) for driver in prior_drivers])
+        self.assertAlmostEqual(engine.group_burden(self.db, 2026)['shift_group']['gap'], .25)
+        self.assertAlmostEqual(engine.group_burden(self.db, 2026, {candidate['driver']})['shift_group']['gap'], .30)
+        self.assertEqual(engine.group_burden(self.db, 2027)['gap'], 0)
         with self.assertRaisesRegex(engine.Invalid,'burden'):
             self.trial([candidate])
     def test_forecast(self):

@@ -70,6 +70,8 @@ dialog::backdrop { background: #14273d66; }
   <a href="#tracking" id="trackingLink">Tracking Engine</a>
   <a href="#redistribution" id="redisLink">Sampler &amp; Hard Constraint Checker</a>
   <a href="#calendar" id="homeLink">Training calendar</a>
+  <a href="#responsible-ai" id="responsibleLink">Responsible AI</a>
+  <a href="#driver-trainee-logins" id="directoryLink">Driver &amp; Trainee Logins</a>
   <a href="#agent-log" id="agentLogLink">Agent Log</a>
 </nav>
 <h1 id="pageTitle">Tracking Engine</h1>
@@ -134,6 +136,61 @@ dialog::backdrop { background: #14273d66; }
   <p id="moiraiDraftText" style="white-space:pre-line"></p>
 </section>
 </div>
+<div id="responsiblePanel" hidden>
+  <section class="card">
+    <h2>Hallucination and constraint checks</h2>
+    <p><strong>6 of 6 invalid references rejected (100%)</strong> in the documented test using synthetic data and controlled provider responses.</p>
+    <div class="table-scroll"><table>
+      <thead><tr><th scope="col">Injected reference</th><th scope="col">Result</th></tr></thead>
+      <tbody>
+        <tr><td>Non-existent driver</td><td>Rejected</td></tr>
+        <tr><td>Non-existent destination slot</td><td>Rejected</td></tr>
+        <tr><td>Non-existent trainer</td><td>Rejected</td></tr>
+        <tr><td>Non-existent course</td><td>Rejected</td></tr>
+        <tr><td>Invalid trainer-window date</td><td>Rejected</td></tr>
+        <tr><td>Non-existent move source</td><td>Rejected</td></tr>
+      </tbody>
+    </table></div>
+    <p>The catch rate applies to these six inputs. Separate tests cover out-of-range model selections, class capacity, and driver shift and rest conflicts.</p>
+  </section>
+  <section class="card">
+    <h2>Fairness of schedule changes</h2>
+    <p>For each year, the checker divides accepted reallocations by the number of drivers in each group. It compares the highest and lowest group rates within shift and within nationality and uses the larger gap. Candidate validation includes the proposed changes.</p>
+    <label>Calendar year <select id="burdenYear"></select></label>
+    <p id="burdenStatus" role="status"></p>
+    <div class="table-scroll" id="burdenGroups"></div>
+    <details><summary>Documented stress tests</summary>
+      <ul>
+        <li>Concentrating changes among drivers of one nationality triggered a rejection.</li>
+        <li>A sixth night-shift reallocation was rejected because it would raise the shift gap from 0.25 to 0.30.</li>
+        <li>A move to an eligible lower-occupancy session passed trial validation.</li>
+      </ul>
+      <p>The evaluation covers group-level schedule changes. Training outcomes, repeated changes for an individual, and intersections of shift and nationality were outside its scope.</p>
+    </details>
+  </section>
+  <section class="card">
+    <h2>Audit trail and human approval</h2>
+    <p>The audit trail records model selections, validation results, ranking, overrides, responses, approvals, and calendar sync. Agent events use run IDs and sample indexes where applicable. If alert wording fails, the app records the fallback and can use a template for a validated plan.</p>
+    <p>Candidate trials roll back. Affected drivers and trainers review proposals before an admin can apply them. Application rechecks the constraints. The audit trail is editable by operators with database write access.</p>
+    <div class="table-scroll" id="responsibleEvents"></div>
+    <p><a href="#agent-log">Open Agent Log</a></p>
+    <details><summary>Evidence listed for live verification</summary>
+      <p>An OpenAI-assisted planning run, hosted forecast output, and a confirmed approved change in the Google Calendar sandbox.</p>
+    </details>
+  </section>
+</div>
+<div id="directoryPanel" hidden>
+  <section class="card">
+    <h2>Portal account directory</h2>
+    <p>Drivers sign in with the Trainee role. Trainers use the Trainer role.</p>
+    <label>Search roster <input id="directorySearch" type="search" placeholder="Name, username, or roster detail"></label>
+    <p id="directoryStatus" role="status"></p>
+    <h3>Drivers / trainees</h3>
+    <div class="scroll table-scroll" id="driverDirectory"></div>
+    <h3>Trainers</h3>
+    <div class="scroll table-scroll" id="trainerDirectory"></div>
+  </section>
+</div>
 <div id="agentLogPanel" hidden>
   <section class="card"><h2>Agent decisions and review history</h2>
   <button id="refreshLog" type="button" class="outline-button">Refresh log</button>
@@ -164,21 +221,89 @@ function message(s){el('status').textContent=s;el('status').style.display='block
 el('signout').onclick=()=>run(async()=>{await fetch('/auth/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});location.href='/'});
 let trackingState;
 function switchTab(){
- const redis=location.hash==="#redistribution";
- const vae=location.hash==='#vae';
- const agentLog=location.hash==='#agent-log';
- const calendar=location.hash==='#calendar';
- const tracking=!redis && !vae && !calendar && !agentLog;
- el("redisPanel").hidden=!redis;
- el('trackingPanel').hidden=!tracking;el('vaePanel').hidden=!vae;el('homePanel').hidden=!calendar;
- el('agentLogPanel').hidden=!agentLog;
- el('date').parentElement.hidden=vae||agentLog;el('snapshot').hidden=vae||agentLog;
- el('pageTitle').textContent=tracking?'Tracking Engine':vae?'VAE Generator':redis?'Sampler & Hard Constraint Checker':agentLog?'Agent Log':'Training calendar';
- for(const [id,active] of [['trackingLink',tracking],['homeLink',calendar],['redisLink',redis],['vaeLink',vae],['agentLogLink',agentLog]]){if(active)el(id).setAttribute('aria-current','page');else el(id).removeAttribute('aria-current')}
- if(redis)run(loadReviews);
- if(agentLog)run(()=>loadAgentLog());
+ const tabs = {
+  '#tracking': ['tracking', true],
+  '#vae': ['vae', false],
+  '#redistribution': ['redis', true, loadReviews],
+  '#calendar': ['home', true],
+  '#responsible-ai': ['responsible', false, loadResponsibleAI],
+  '#driver-trainee-logins': ['directory', false, loadDirectory],
+  '#agent-log': ['agentLog', false, loadAgentLog],
+ };
+ const [active, showDate, loadTab] = tabs[location.hash] ?? tabs['#tracking'];
+ for(const [id] of Object.values(tabs)){
+  el(id+'Panel').hidden=id!==active;
+  const link=el(id+'Link');
+  if(id===active)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');
+ }
+ el('date').parentElement.hidden=!showDate;
+ el('snapshot').hidden=!showDate;
+ el('pageTitle').textContent=el(active+'Link').textContent;
+ if(loadTab)run(()=>loadTab());
 }
 window.addEventListener('hashchange',switchTab);
+let responsibleData, loginDirectory;
+const showRate = rate => rate.toLocaleString(undefined, {maximumFractionDigits: 4});
+
+function renderBurden() {
+ const year=el('burdenYear').value;
+ const entry=responsibleData.years[year];
+ if(!entry){el('burdenStatus').textContent='No calendar years available.';return;}
+ el('burdenStatus').textContent=year+' · Maximum gap '+showRate(entry.gap)+' · Limit '+showRate(entry.limit)+
+  ' changes per driver · Shift gap '+showRate(entry.summaries.shift_group.gap)+
+  ' · Nationality gap '+showRate(entry.summaries.nationality.gap);
+ const groups=Object.entries(entry.summaries).flatMap(([field, summary])=>summary.groups.map(row=>[
+  field==='shift_group'?'Shift':'Nationality',row.group,row.drivers,row.changes,showRate(row.rate)]));
+ el('burdenGroups').innerHTML=table(['Dimension','Group','Drivers','Accepted changes','Changes per driver'],groups);
+}
+async function loadResponsibleAI() {
+ const previous=el('burdenYear').value;
+ el('burdenStatus').textContent='Loading fairness metrics…';
+ el('burdenGroups').replaceChildren();
+ el('responsibleEvents').replaceChildren();
+ try {
+  responsibleData=await api('/api/responsible-ai');
+  const years=Object.keys(responsibleData.years);
+  el('burdenYear').replaceChildren(...years.map(year=>new Option(year,year)));
+  el('burdenYear').value=years.includes(previous)?previous:responsibleData.snapshot.slice(0,4);
+  if(!el('burdenYear').value&&years.length)el('burdenYear').selectedIndex=0;
+  renderBurden();
+  const labels={model_selection:'Model selections',candidate_valid:'Valid candidates',candidate_rejected:'Rejected candidates',
+   ranked:'Ranking runs',alert_fallback:'Alert fallbacks',admin_override:'Admin overrides',
+   participant_response:'Participant responses',accepted:'Plans applied',calendar_synced:'Calendar sync events'};
+  el('responsibleEvents').innerHTML=table(['Active scenario audit event','Count'],
+   Object.entries(labels).map(([key,label])=>[label,responsibleData.events[key]??0]));
+ } catch(error) {
+  el('burdenStatus').textContent=error.message;
+ }
+}
+el('burdenYear').onchange=renderBurden;
+
+function renderDirectory() {
+ if(!loginDirectory)return;
+ const query=el('directorySearch').value.trim().toLowerCase();
+ const access=row=>row.demo_access?'Demo access':row.usernames.length?'Provisioned':loginDirectory.preview?'—':'No login provisioned';
+ const rowsFor=(roster,details)=>roster.map(row=>[
+  row.id,row.name,...details(row),row.usernames.join(', ')||'—',access(row),
+ ]).filter(row=>row.some(value=>String(value).toLowerCase().includes(query)));
+ const drivers=rowsFor(loginDirectory.drivers,row=>[row.shift_group,row.nationality]);
+ const trainers=rowsFor(loginDirectory.trainers,row=>[row.courses.join(', ')]);
+ el('driverDirectory').innerHTML=drivers.length?table(['Roster ID','Driver','Shift','Nationality','Trainee username','Access'],drivers):'No matching drivers.';
+ el('trainerDirectory').innerHTML=trainers.length?table(['Roster ID','Trainer','Qualified courses','Trainer username','Access'],trainers):'No matching trainers.';
+ el('directoryStatus').textContent=drivers.length+' of '+loginDirectory.drivers.length+' drivers · '+
+  trainers.length+' of '+loginDirectory.trainers.length+' trainers'+(loginDirectory.preview?' · Synthetic demo roster':'');
+}
+async function loadDirectory() {
+ el('directoryStatus').textContent='Loading roster…';
+ try {
+  loginDirectory=await api('/api/login-directory');
+  renderDirectory();
+ } catch(error) {
+  el('directoryStatus').textContent=error.message;
+ }
+}
+el('directorySearch').oninput=renderDirectory;
+
 function trackingFilters(s){
  trackingState=s;
  for(const [id,key,label,all] of [['driverFilter','driver_id','name','All drivers'],['courseFilter','course_id','title','All courses']]){
