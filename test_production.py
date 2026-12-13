@@ -157,6 +157,47 @@ class ProductionPortals(unittest.TestCase):
             self.assertEqual(activate({'default': True})[0], 200)
         self.assertEqual(data('admin', '/api/calendar', admin), original)
 
+    def test_generated_portal_passes(self):
+        admin = self.login('admin', 'admin')[1]['Set-Cookie'].split(';', 1)[0]
+        trainer = self.login('portal', 'trainer')[1]['Set-Cookie'].split(';', 1)[0]
+
+        def post(host, route, cookie, body):
+            return self.call(host, route, method='POST', origin=f'https://{host}.f437.xyz',
+                             cookie=cookie, body=body)
+
+        route = '/api/portal-passes'
+        self.assertEqual(post('portal', route, trainer, {})[0], 403)
+        self.assertEqual(post('admin', route, '', {})[0], 401)
+        try:
+            self.assertEqual(post('admin', '/api/scenario', admin, dict(seed=51, profile='stress'))[0], 200)
+            status, headers, payload = post('admin', route, admin, {})
+            self.assertEqual(status, 200)
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            directory = json.loads(payload)
+            passwords = set()
+            for role, key in [('trainee', 'drivers'), ('trainer', 'trainers')]:
+                for row in directory[key]:
+                    body = dict(username=row['view_username'], password=row['view_password'], role=role)
+                    passwords.add(body['password'])
+                    code, headers, _ = post('portal', '/auth/password', '', body)
+                    self.assertEqual(code, 200)
+                    token = headers['Set-Cookie'].split(';', 1)[0]
+                    workspace = json.loads(self.call('portal', '/api/workspace', cookie=token)[2])
+                    self.assertEqual(workspace['name'], row['name'])
+                    self.assertEqual(workspace['scenario']['seed'], 51)
+                    self.assertEqual(post('portal', '/api/reschedule', token, {})[0], 403)
+            self.assertEqual(len(passwords), 44)
+            self.assertNotIn(b'view_password', self.call('admin', '/api/login-directory', cookie=admin)[2])
+            self.assertEqual(post('portal', '/auth/password', '', dict(body, role='trainee'))[0], 401)
+            with patch('time.time', return_value=directory['expires'] + 1):
+                self.assertEqual(self.call('portal', '/api/me', cookie=token)[0], 401)
+                self.assertEqual(post('portal', '/auth/password', '', body)[0], 401)
+        finally:
+            self.assertEqual(post('admin', '/api/scenario', admin, {'default': True})[0], 200)
+        self.assertEqual(self.call('portal', '/api/me', cookie=token)[0], 401)
+        self.assertEqual(post('portal', '/auth/password', '', body)[0], 401)
+        self.assertEqual(self.login('portal', 'trainer')[0], 200)
+
     def test_legacy_links_redirect_without_forwarding_sign_in(self):
         for old_host in ('trainer', 'trainee'):
             with self.subTest(old_host=old_host):

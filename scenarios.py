@@ -9,6 +9,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from disruptions import PROFILES
+from logins import revoke_view_logins
 from engine import calendar_years, connect, init, init_plan_reviews
 from simulate import generate
 
@@ -43,6 +44,7 @@ def activate(base, snapshot, body):
         raise ValueError('Enter a JSON object.')
     with closing(connect(base)) as registry, registry:
         registry.execute('BEGIN IMMEDIATE')
+        revoke_view_logins(registry)  # Rolled back if activation fails.
         if body == {'default': True}:
             registry.execute("DELETE FROM setting WHERE key='active_scenario'")
             return None

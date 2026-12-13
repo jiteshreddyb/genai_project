@@ -87,6 +87,51 @@ def sync_logins(db):
     return created
 
 
+def issue_view_logins(db, directory):
+    """Issue 15-minute, high-entropy passwords for read-only roster access."""
+    db.execute("""CREATE TABLE IF NOT EXISTS portal_pass(
+        digest TEXT PRIMARY KEY, username TEXT NOT NULL,
+        subject TEXT NOT NULL REFERENCES account(subject), expires INTEGER NOT NULL)""")
+    db.execute('delete from portal_pass where expires<=?', (time.time(),))
+    expires = int(time.time()) + 900
+    for role, key in (('trainee', 'drivers'), ('trainer', 'trainers')):
+        for member in directory[key]:
+            entity = member['id']
+            username = f'view-{role}-{entity}'
+            subject = 'viewer:' + username
+            password = secrets.token_urlsafe(18)
+            db.execute('insert or ignore into account values(?,?,?)', (subject, role, entity))
+            db.execute('insert into portal_pass values(?,?,?,?)',
+                       (digest(password), username, subject, expires))
+            member['view_username'] = username
+            member['view_password'] = password
+    directory['expires'] = expires
+
+
+def revoke_view_logins(db):
+    if db.execute("select 1 from sqlite_master where type='table' and name='portal_pass'").fetchone():
+        db.execute('delete from portal_pass')
+        db.execute("delete from login_session where subject glob 'viewer:*'")
+
+
+def _view_login(db, username, password, role, allowed_roles):
+    if not db.execute("select 1 from sqlite_master where type='table' and name='portal_pass'").fetchone():
+        return None
+    with db:
+        db.execute('begin immediate')
+        row = db.execute("""select subject,role,expires from portal_pass join account using(subject)
+            where digest=? and username=? and expires>? and subject glob 'viewer:*'""",
+            (digest(password), username, time.time())).fetchone()
+        if (not row or row['role'] not in ROLES or (role and role != row['role'])
+                or (allowed_roles is not None and row['role'] not in allowed_roles)):
+            return None
+        token = secrets.token_urlsafe(32)
+        db.execute('delete from login_session where expires<=?', (time.time(),))
+        db.execute('insert into login_session values(?,?,?)',
+                   (digest(token), row['subject'], row['expires']))
+        return token
+
+
 def login(db, username, password, *, role=None, allowed_roles=None):
     """Check credentials. Returns a new session token (cookie value) or None."""
     init_logins(db)
@@ -94,6 +139,8 @@ def login(db, username, password, *, role=None, allowed_roles=None):
                      ((username or '').strip(),)).fetchone()
     salt = row[0] if row else '00' * 16          # dummy work so unknown users cost the same
     ok = hmac.compare_digest(_hash(password or '', salt), row[1] if row else '0' * 64)
+    if not ok and (username or '').strip().startswith('view-'):
+        return _view_login(db, username.strip(), password or '', role, allowed_roles)
     if not (row and ok and (role is None or role == row[3])):
         return None
     if allowed_roles is not None and row['role'] not in allowed_roles:

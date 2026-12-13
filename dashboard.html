@@ -33,6 +33,10 @@
 .grid > * { min-width: 0; }
 .stat { font-size: 1.8rem; font-weight: 700; }
 .scroll { max-height: 340px; }
+#vaePanel.show-access .grid:has(#vaeDrivers) { grid-template-columns: 1fr; }
+.show-access #vaeDrivers td:last-child, #directoryPanel.show-access td:last-child {
+ font-family: monospace; white-space: nowrap; user-select: all;
+}
 .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap: 12px; margin: 20px 0; }
 .metrics > div, article { padding: 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--tile); }
 .metrics strong { display: block; font-size: 1.35rem; }
@@ -86,6 +90,7 @@ dialog::backdrop { background: #14273d66; }
 <button type="button" id="restoreSeed" class="outline-button" disabled>Restore original scenario</button>
 </form>
 <p id="activeScenario" role="status"></p>
+<div id="vaeAccess"></div>
 <p id="vaeSummary" role="status"></p><div class="grid"><div><h3>Generated drivers</h3><small>Sample latent vectors → decode shift and nationality → fill 20 places per shift.</small><div class="scroll table-scroll" id="vaeDrivers"></div></div>
 <div><h3>Generated calendar</h3><small>The two courses alternate across four teaching weeks. The course that opens the month switches each month. Each course has two dates and two trainer sessions per date.</small><div class="scroll table-scroll" id="vaeCalendar"></div></div></div>
 <h3>Two-year generated schedule</h3><p>Browse the classes and see which were cancelled.</p>
@@ -183,6 +188,7 @@ dialog::backdrop { background: #14273d66; }
   <section class="card">
     <h2>Portal account directory</h2>
     <p>Drivers sign in with the Trainee role. Trainers use the Trainer role.</p>
+    <div id="directoryAccess"></div>
     <label>Search roster <input id="directorySearch" type="search" placeholder="Name, username, or roster detail"></label>
     <p id="directoryStatus" role="status"></p>
     <h3>Drivers / trainees</h3>
@@ -279,24 +285,97 @@ async function loadResponsibleAI() {
 }
 el('burdenYear').onchange=renderBurden;
 
+let passTimer, issuing=false;
+const hasPasses=()=>Boolean(loginDirectory?.expires);
+function renderAccess(){
+ for(const id of ['vaeAccess','directoryAccess']){
+  const box=el(id);
+  box.closest('[id$=Panel]').classList.toggle('show-access',hasPasses());
+  box.replaceChildren();
+  if(document.body.hasAttribute('data-preview'))continue;
+  const button=document.createElement('button');
+  button.type='button';
+  button.className='outline-button';
+  button.textContent=hasPasses()?'Hide passwords':'Show temporary portal logins';
+  button.disabled=issuing;
+  button.onclick=hasPasses()?clearPasses:issuePasses;
+  box.append(button);
+  if(!hasPasses())continue;
+  const until=new Date(loginDirectory.expires*1000).toLocaleTimeString();
+  const seed=loginDirectory.scenario?.seed??'original';
+  box.append(' Read-only · Seed '+seed+' · Expires at '+until+'. ');
+  if(location.hostname.startsWith('admin.')){
+   const link=document.createElement('a');
+   link.href='https://portal.'+location.hostname.slice(6)+'/';
+   link.target='_blank';link.rel='noopener noreferrer';
+   link.textContent='Open portal';
+   box.append(link);
+  }else box.append('Open this site in a private window to sign in.');
+  if(id==='vaeAccess'){
+   const link=document.createElement('a');
+   link.href='#driver-trainee-logins';
+   link.textContent='All driver and trainer passwords';
+   box.append(' · ',link);
+  }
+ }
+ renderGeneratedDrivers();
+}
+function renderGeneratedDrivers(){
+ if(!previewData)return;
+ const show=hasPasses() && (loginDirectory.scenario?.seed??42)===previewData.seed;
+ const accounts=new Map(show?loginDirectory.drivers.map(d=>[d.id,d]):[]);
+ el('vaeDrivers').innerHTML=table(['Driver','Shift','Nationality',...(show?['Trainee username','Temporary password']:[])],
+  previewData.drivers.map(d=>{
+   const row=accounts.get(d.id);
+   return [row?.name??d.id,d.shift,d.nationality,...(show?[row?.view_username,row?.view_password]:[])];
+  }));
+}
+function clearPasses(){
+ clearTimeout(passTimer);
+ if(hasPasses()){
+  for(const member of [...loginDirectory.drivers,...loginDirectory.trainers]){
+   delete member.view_password;
+   delete member.view_username;
+  }
+  delete loginDirectory.expires;
+ }
+ renderAccess();
+ renderDirectory();
+}
+async function issuePasses(){
+ if(issuing)return;
+ issuing=true;
+ renderAccess();
+ try{
+  loginDirectory=await api('/api/portal-passes',{});
+  passTimer=setTimeout(clearPasses,Math.max(0,loginDirectory.expires*1000-Date.now()));
+  renderDirectory();
+ }catch(error){message(error.message)}
+ finally{issuing=false;renderAccess()}
+}
+window.addEventListener('pagehide',clearPasses);
 function renderDirectory() {
  if(!loginDirectory)return;
  const query=el('directorySearch').value.trim().toLowerCase();
- const access=row=>row.demo_access?'Demo access':row.usernames.length?'Provisioned':loginDirectory.preview?'—':'No login provisioned';
- const rowsFor=(roster,details)=>roster.map(row=>[
-  row.id,row.name,...details(row),row.usernames.join(', ')||'—',access(row),
- ]).filter(row=>row.some(value=>String(value).toLowerCase().includes(query)));
+ const extra=hasPasses()?['View username','Temporary password']:[];
+ const rowsFor=(roster,details)=>roster.filter(row=>
+  [row.id,row.name,...details(row),...row.usernames,row.view_username??''].some(value=>String(value).toLowerCase().includes(query))
+ ).map(row=>[row.id,row.name,...details(row),row.demo_access?'Demo access':row.usernames.join(', ')||'—',
+  ...(hasPasses()?[row.view_username,row.view_password]:[])]);
  const drivers=rowsFor(loginDirectory.drivers,row=>[row.shift_group,row.nationality]);
  const trainers=rowsFor(loginDirectory.trainers,row=>[row.courses.join(', ')]);
- el('driverDirectory').innerHTML=drivers.length?table(['Roster ID','Driver','Shift','Nationality','Trainee username','Access'],drivers):'No matching drivers.';
- el('trainerDirectory').innerHTML=trainers.length?table(['Roster ID','Trainer','Qualified courses','Trainer username','Access'],trainers):'No matching trainers.';
+ el('driverDirectory').innerHTML=drivers.length?table(['Roster ID','Driver','Shift','Nationality','Regular login',...extra],drivers):'No matching drivers.';
+ el('trainerDirectory').innerHTML=trainers.length?table(['Roster ID','Trainer','Qualified courses','Regular login',...extra],trainers):'No matching trainers.';
  el('directoryStatus').textContent=drivers.length+' of '+loginDirectory.drivers.length+' drivers · '+
   trainers.length+' of '+loginDirectory.trainers.length+' trainers'+(loginDirectory.preview?' · Synthetic demo roster':'');
 }
 async function loadDirectory() {
  el('directoryStatus').textContent='Loading roster…';
  try {
-  loginDirectory=await api('/api/login-directory');
+  if(!hasPasses()){
+   const data=await api('/api/login-directory');
+   if(!hasPasses())loginDirectory=data;
+  }
   renderDirectory();
  } catch(error) {
   el('directoryStatus').textContent=error.message;
@@ -497,7 +576,7 @@ async function preview(calendar){
  previewData=data;inspectVae(true);
  el('generatedCalendar').setSchedule(calendar);
  el('vaeSummary').textContent='Seed '+data.seed+' · '+data.drivers.length+' drivers · '+data.blocks.length+' course dates · '+data.sessions.length+' sessions';
- el('vaeDrivers').innerHTML=table(['Driver','Shift','Nationality'],data.drivers.map(d=>[d.id,d.shift,d.nationality]));
+ renderGeneratedDrivers();
  el('vaeCalendar').innerHTML=table(['Course','Sampled date','First session date','Second session date'],data.blocks.map(b=>[b.course===1?'Defensive driving':'Hazard response',b.sampled_date,...b.dates.map(day=>day+(b.boundary&&day===b.date?' · weekday anchor':''))]));
  el('vaeEval').textContent=Object.entries(data.evaluation).map(([name,r])=>name+' VAE: '+r.training_rosters+' training scenarios, '+r.test_rosters+' held-out scenarios, raw joint distribution distance '+r.total_variation.toFixed(3)+'.').join(' ');
  }catch(e){if(version===previewVersion)el('vaeSummary').textContent=e.message}
@@ -526,6 +605,7 @@ async function activateScenario(body){
  el('vaeSummary').textContent='Preparing the shared scenario…';
  try {
   await api('/api/scenario',body);
+  if(!body.default && !document.body.hasAttribute('data-preview'))sessionStorage.setItem('showGeneratedAccess','yes');
   location.reload();
  } catch (error) {
   el('vaeSummary').textContent=error.message;
@@ -653,6 +733,11 @@ for(const id of ['plans','reviews'])el(id).onclick=event=>run(()=>handlePlanActi
 el('generate').onclick=()=>run(async()=>{el('generate').disabled=true;message('Sampling and validating schedules…');try{const p=await api('/api/plan',{date:el('date').value,n:Number(el('n').value)});await load();message(p.length+' valid options from this run.')}finally{el('generate').disabled=false}});
 el('sync').onclick=()=>run(async()=>{const r=await api('/api/sync',{});await load();message(r.synced+' events synced.')});
 el('date').onchange=()=>{el('generate').disabled=true;el('plans').replaceChildren();clearMoirai();run(load)};switchTab();run(load);run(showGeneratedCalendar);
+renderAccess();
+if(sessionStorage.getItem('showGeneratedAccess')){
+ sessionStorage.removeItem('showGeneratedAccess');
+ issuePasses();
+}
 </script>
 </body>
 </html>

@@ -16,6 +16,7 @@
 </header>
 <main class="workspace-main">
   <h1 id="heading">Driver training</h1>
+  <p id="viewNotice" hidden>Read-only admin preview. Sign out to view another account.</p>
   <p id="note"></p>
   <div id="notices"></div>
   <section id="proposalPanel" class="card" hidden>
@@ -70,6 +71,7 @@ async function loadNotices() {
    panel.append(h, p);
    for (const o of n.options) {
     const b = document.createElement('button');
+    b.disabled = readOnly;
     b.type = 'button';
     b.className = 'outline-button';
     b.textContent = o.start + ' · ' + o.trainer + ' · ' + o.seats_left + ' seat(s) left' + (o.same_year ? '' : ' · counts toward ' + o.year);
@@ -116,6 +118,7 @@ async function loadProposals(trainer) {
     for (const [response,label] of [['approved','Approve'],['declined','Decline']]) {
      const button=document.createElement('button');
      button.type='button';
+     button.disabled=readOnly;
      button.textContent=label;
      if(response==='declined')button.className='outline-button';
      button.onclick=async()=>{
@@ -219,11 +222,14 @@ async function loadShortfalls(trainer) {
   status.textContent=error.message;
  }
 }
+let readOnly=false;
 async function load(){
  const response=await fetch('/api/me');
  if(response.status===401){location.replace('/');return;}
  if(!response.ok)throw Error('Could not load account');
  const me=await response.json();el('logout').hidden=false;
+ readOnly=Boolean(me.read_only);
+ el('viewNotice').hidden=!readOnly;
  const trainer=me.role==='trainer';
  el('heading').textContent=trainer?'Trainer workspace':'Trainee workspace';
  el('refreshProposals').onclick=()=>loadProposals(trainer);
@@ -241,7 +247,8 @@ async function load(){
   el('googleSandbox').hidden = false;
   el('forecastPanel').hidden = false;
   el('sandboxStatus').textContent = d.google_sandbox.message;
-  el('sandboxSync').disabled = !d.google_sandbox.ready;
+  el('sandboxSync').disabled = readOnly || !d.google_sandbox.ready;
+  el('forecastButton').disabled = readOnly;
  }
  el('calendarHeading').textContent=trainer?'My teaching calendar':'My training calendar';
  el('calendar').setSchedule(d);

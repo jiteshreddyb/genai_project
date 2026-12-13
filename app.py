@@ -124,7 +124,11 @@ class Handler(BaseHTTPRequestHandler):
                 html = html.replace(b'<body>', f'<body data-portal="{portal}">'.encode(), 1)
             return self.send(200,html,'text/html; charset=utf-8')
         if not user:return self.send(401,{'error':'Sign in required'})
-        if url.path=='/api/me':return self.send(200,{'role':user['role']})
+        if url.path=='/api/me':
+            info = {'role': user['role']}
+            if user.get('subject','').startswith('viewer:'):
+                info['read_only'] = True
+            return self.send(200, info)
         if url.path=='/api/workspace/proposals' and user['role'] in ('trainer','trainee'):
             path, _, _ = self.data_context()
             with closing(connect(path)) as db, db:
@@ -369,6 +373,8 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('delete from login_session where key=?',(auth.digest(auth.cookie(self.headers,'training_session')),))
             return self.redirect('/','',0)
 
+        if user.get('subject','').startswith('viewer:'):
+            return self.send(403, {'error':'Read-only portal preview. Sign in with a regular account to make changes.'})
         if self.path=='/api/reschedule' and user['role']=='trainee':
             try:
                 size=int(self.headers.get('Content-Length','0'))
@@ -395,6 +401,17 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as err:
                 return self.send(400,{'error':str(err)})
         if user['role']!='admin':return self.send(403,{'error':'Admin access required'})
+        if self.path=='/api/portal-passes':
+            if getattr(self.server, 'preview', False):
+                return self.send(403, {'error':'Use the authenticated admin site for temporary logins.'})
+            with closing(connect(self.server.db_path)) as accounts, accounts:
+                accounts.execute('begin immediate')
+                path, scenario, _ = self.data_context()
+                with closing(connect(path)) as db:
+                    directory = self.login_directory(db)
+                logins.issue_view_logins(accounts, directory)
+                directory['scenario'] = scenario
+            return self.send(200, directory)
         if self.path=='/api/scenario':
             try:
                 size = int(self.headers.get('Content-Length','0'))
