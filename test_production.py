@@ -198,6 +198,35 @@ class ProductionPortals(unittest.TestCase):
         self.assertEqual(post('portal', '/auth/password', '', body)[0], 401)
         self.assertEqual(self.login('portal', 'trainer')[0], 200)
 
+    def test_admin_messages_are_targeted_to_portal_roles(self):
+        admin = self.login('admin', 'admin')[1]['Set-Cookie'].split(';', 1)[0]
+        trainer = self.login('portal', 'trainer')[1]['Set-Cookie'].split(';', 1)[0]
+        trainee = self.login('portal', 'trainee')[1]['Set-Cookie'].split(';', 1)[0]
+
+        def publish(audience, title):
+            return self.call('admin', '/api/messages', method='POST', origin='https://admin.f437.xyz',
+                             cookie=admin, body={'audience': audience, 'title': title, 'body': 'Test update'})
+
+        self.assertEqual(self.call('portal', '/api/messages', method='POST', origin='https://portal.f437.xyz',
+                                   cookie=trainer, body={'audience': 'all', 'title': 'Nope', 'body': 'Nope'})[0], 403)
+        try:
+            self.assertEqual(publish('trainer', 'Trainer update')[0], 200)
+            self.assertEqual(publish('trainee', 'Driver update')[0], 200)
+            self.assertEqual(publish('all', 'Everyone update')[0], 200)
+            trainer_messages = json.loads(self.call('portal', '/api/messages', cookie=trainer)[2])['messages']
+            trainee_messages = json.loads(self.call('portal', '/api/messages', cookie=trainee)[2])['messages']
+            self.assertEqual({m['title'] for m in trainer_messages}, {'Trainer update', 'Everyone update'})
+            self.assertEqual({m['title'] for m in trainee_messages}, {'Driver update', 'Everyone update'})
+            admin_messages = json.loads(self.call('admin', '/api/messages', cookie=admin)[2])['messages']
+            self.assertEqual(len(admin_messages), 3)
+            message_id = next(m['id'] for m in admin_messages if m['title'] == 'Everyone update')
+            self.assertEqual(self.call('admin', '/api/messages/archive', method='POST', origin='https://admin.f437.xyz',
+                                       cookie=admin, body={'id': message_id})[0], 200)
+            self.assertNotIn('Everyone update', {m['title'] for m in json.loads(self.call('portal', '/api/messages', cookie=trainer)[2])['messages']})
+        finally:
+            with closing(connect(self.db_path)) as db, db:
+                db.execute('delete from message')
+
     def test_legacy_links_redirect_without_forwarding_sign_in(self):
         for old_host in ('trainer', 'trainee'):
             with self.subTest(old_host=old_host):

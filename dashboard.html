@@ -76,6 +76,7 @@ dialog::backdrop { background: #14273d66; }
   <a href="#calendar" id="homeLink">Training calendar</a>
   <a href="#responsible-ai" id="responsibleLink">Responsible AI</a>
   <a href="#driver-trainee-logins" id="directoryLink">Driver &amp; Trainee Logins</a>
+  <a href="#messages" id="messagesLink">Message Dashboard</a>
   <a href="#agent-log" id="agentLogLink">Agent Log</a>
 </nav>
 <h1 id="pageTitle">Tracking Engine</h1>
@@ -197,6 +198,20 @@ dialog::backdrop { background: #14273d66; }
     <div class="scroll table-scroll" id="trainerDirectory"></div>
   </section>
 </div>
+<div id="messagesPanel" hidden>
+  <section class="card">
+    <h2>Message Dashboard</h2>
+    <p>Publish operational updates to every user, all trainers, or all drivers.</p>
+    <form id="messageForm">
+      <label>Audience <select id="messageAudience"><option value="all">Everyone</option><option value="trainer">Trainers</option><option value="trainee">Drivers / trainees</option></select></label>
+      <label>Title <input id="messageTitle" maxlength="120" required></label>
+      <label>Message <textarea id="messageBody" rows="4" maxlength="4000" required></textarea></label>
+      <button type="submit">Publish message</button>
+    </form>
+    <p id="messageStatus" role="status"></p>
+    <div id="adminMessages"></div>
+  </section>
+</div>
 <div id="agentLogPanel" hidden>
   <section class="card"><h2>Agent decisions and review history</h2>
   <button id="refreshLog" type="button" class="outline-button">Refresh log</button>
@@ -234,6 +249,7 @@ function switchTab(){
   '#calendar': ['home', true],
   '#responsible-ai': ['responsible', false, loadResponsibleAI],
   '#driver-trainee-logins': ['directory', false, loadDirectory],
+  '#messages': ['messages', false, loadAdminMessages],
   '#agent-log': ['agentLog', false, loadAgentLog],
  };
  const [active, showDate, loadTab] = tabs[location.hash] ?? tabs['#tracking'];
@@ -250,6 +266,17 @@ function switchTab(){
 window.addEventListener('hashchange',switchTab);
 let responsibleData, loginDirectory;
 const showRate = rate => rate.toLocaleString(undefined, {maximumFractionDigits: 4});
+
+function renderAdminMessages(messages) {
+ const labels={all:'Everyone',trainer:'Trainers',trainee:'Drivers / trainees'};
+ el('adminMessages').innerHTML=messages.length?messages.map(m=>'<article class="card"><h3>'+esc(m.title)+'</h3><p>'+esc(m.body).replaceAll('\\n','<br>')+'</p><small>'+esc(labels[m.audience])+' · '+esc(m.created_at)+' UTC · '+(m.archived_at?'Archived':'Published')+'</small>'+(!m.archived_at?' <button class="outline-button" data-archive-message="'+m.id+'">Archive</button>':'')+'</article>').join(''):'<p>No messages have been published.</p>';
+ el('adminMessages').querySelectorAll('[data-archive-message]').forEach(button=>button.onclick=()=>run(async()=>{await api('/api/messages/archive',{id:Number(button.dataset.archiveMessage)});await loadAdminMessages();}));
+}
+async function loadAdminMessages(){
+ try { const data=await api('/api/messages'); renderAdminMessages(data.messages); }
+ catch(error){el('messageStatus').textContent=error.message;}
+}
+el('messageForm').onsubmit=e=>{e.preventDefault();run(async()=>{el('messageStatus').textContent='Publishing…';await api('/api/messages',{audience:el('messageAudience').value,title:el('messageTitle').value,body:el('messageBody').value});el('messageForm').reset();el('messageStatus').textContent='Published to the selected portal audience.';await loadAdminMessages();});};
 
 function renderBurden() {
  const year=el('burdenYear').value;

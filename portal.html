@@ -18,6 +18,11 @@
   <h1 id="heading">Driver training</h1>
   <p id="viewNotice" hidden>Read-only admin preview. Sign out to view another account.</p>
   <p id="note"></p>
+  <section id="messagePanel" class="card">
+    <h2>Message Dashboard</h2>
+    <p id="messageStatus" role="status">Loading messages…</p>
+    <div id="messages"></div>
+  </section>
   <div id="notices"></div>
   <section id="proposalPanel" class="card" hidden>
     <h2>Proposed training changes</h2>
@@ -51,6 +56,15 @@
 <script src="/agent-workspace.js"></script>
 <script>
 const el=id=>document.getElementById(id);
+function renderMessages(messages){
+ const list=el('messages');
+ list.replaceChildren(...messages.map(item=>{const card=document.createElement('article');const title=document.createElement('h3');const body=document.createElement('p');const time=document.createElement('small');title.textContent=item.title;body.textContent=item.body;time.textContent=item.created_at+' UTC';card.append(title,body,time);return card;}));
+ el('messageStatus').textContent=messages.length?'Updates for your account':'No messages for your account.';
+}
+async function loadMessages(){
+ try{const response=await fetch('/api/messages');if(!response.ok)throw Error('Could not load messages.');renderMessages((await response.json()).messages);}
+ catch(error){el('messageStatus').textContent=error.message;}
+}
 async function post(path, body={}) {
  const response = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
  const data = await response.json();
@@ -231,6 +245,7 @@ async function load(){
  readOnly=Boolean(me.read_only);
  el('viewNotice').hidden=!readOnly;
  const trainer=me.role==='trainer';
+ loadMessages();
  el('heading').textContent=trainer?'Trainer workspace':'Trainee workspace';
  el('refreshProposals').onclick=()=>loadProposals(trainer);
  loadProposals(trainer);

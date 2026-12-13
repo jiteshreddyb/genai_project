@@ -27,6 +27,17 @@ def init(db):
         event_id TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(driver_id,calendar_id,session_id));
     CREATE TABLE IF NOT EXISTS setting(key TEXT PRIMARY KEY,value TEXT);
+    CREATE TABLE IF NOT EXISTS message(
+        id INTEGER PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        audience TEXT NOT NULL CHECK(audience IN ('all','trainer','trainee')),
+        published INTEGER NOT NULL DEFAULT 1,
+        created_by TEXT,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        archived_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS message_audience ON message(audience,published,created_at);
     """)
     with db:
         db.execute('begin immediate')

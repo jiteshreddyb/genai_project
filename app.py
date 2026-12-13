@@ -81,6 +81,20 @@ class Handler(BaseHTTPRequestHandler):
         snapshot = scenario['snapshot'] if scenario else self.server.snapshot
         return path, scenario, snapshot
 
+    def messages(self, role=None, include_archived=False):
+        """Read messages from the account database shared by all scenarios."""
+        with closing(connect(self.server.db_path)) as db:
+            where = []
+            args = []
+            if not include_archived:
+                where.append('published=1 AND archived_at IS NULL')
+            if role in ('trainer', 'trainee'):
+                where.append("audience IN ('all',?)")
+                args.append(role)
+            clause = (' WHERE ' + ' AND '.join(where)) if where else ''
+            return rows(db, 'select id,title,body,audience,published,created_by,created_at,archived_at '
+                           'from message' + clause + ' order by id desc limit 100', args)
+
     def tracking_state(self, db, review, snapshot):
         projection, forecast_error = None, None
         try:
@@ -129,6 +143,8 @@ class Handler(BaseHTTPRequestHandler):
             if user.get('subject','').startswith('viewer:'):
                 info['read_only'] = True
             return self.send(200, info)
+        if url.path=='/api/messages':
+            return self.send(200, {'messages': self.messages(user['role'], user['role']=='admin')})
         if url.path=='/api/workspace/proposals' and user['role'] in ('trainer','trainee'):
             path, _, _ = self.data_context()
             with closing(connect(path)) as db, db:
@@ -412,6 +428,44 @@ class Handler(BaseHTTPRequestHandler):
                 logins.issue_view_logins(accounts, directory)
                 directory['scenario'] = scenario
             return self.send(200, directory)
+        if self.path in ('/api/messages', '/api/messages/archive'):
+            try:
+                size = int(self.headers.get('Content-Length','0'))
+                if not 0 < size <= 8192:
+                    raise ValueError('Invalid message request size')
+                body = json.loads(self.rfile.read(size))
+                if not isinstance(body, dict):
+                    raise ValueError('Enter a JSON object')
+                with closing(connect(self.server.db_path)) as messages_db, messages_db:
+                    messages_db.execute('begin immediate')
+                    if self.path == '/api/messages/archive':
+                        message_id = int(body.get('id'))
+                        changed = messages_db.execute(
+                            "update message set published=0,archived_at=CURRENT_TIMESTAMP where id=?",
+                            (message_id,)).rowcount
+                        if not changed:
+                            raise ValueError('Message was not found')
+                        audit(messages_db, 'message_archived', {'id': message_id})
+                        result = {'archived': True}
+                    else:
+                        title = str(body.get('title','')).strip()
+                        text = str(body.get('body','')).strip()
+                        audience = body.get('audience','all')
+                        if not title or len(title) > 120:
+                            raise ValueError('Title must contain 1 to 120 characters')
+                        if not text or len(text) > 4000:
+                            raise ValueError('Message must contain 1 to 4000 characters')
+                        if audience not in ('all','trainer','trainee'):
+                            raise ValueError('Choose all, trainer, or trainee')
+                        created_by = user.get('subject')
+                        cur = messages_db.execute(
+                            'insert into message(title,body,audience,created_by) values(?,?,?,?)',
+                            (title,text,audience,created_by))
+                        audit(messages_db, 'message_published', {'id': cur.lastrowid, 'audience': audience})
+                        result = {'id': cur.lastrowid, 'published': True}
+                return self.send(200, result)
+            except (ValueError, TypeError, json.JSONDecodeError) as err:
+                return self.send(400, {'error': str(err)})
         if self.path=='/api/scenario':
             try:
                 size = int(self.headers.get('Content-Length','0'))
