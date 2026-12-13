@@ -29,7 +29,12 @@ On the seed-42 chronological holdout, the rolling baseline had **5.35 percentage
 2. With OpenAI configured, each candidate draw asks the LLM to select indices from eligible actions and uses feedback from earlier draws. The offline sampler can exercise the workflow locally.
 3. SQLite savepoints isolate candidate trials. The checker verifies references, course and capacity, trainer qualifications and availability, driver and trainer overlap, the two-hour shift buffer, and group burden.
 4. Valid candidates are ranked using projected hours recovered, load-balancing moves, new-session cost and fairness. The alert has a factual justification calculated by the app. OpenAI selects wording from approved phrases, with a template available if the wording call fails.
-5. Admin approval revalidates a plan before committing its changes. Affected trainers see the approved alert. The approval transaction places changed sessions in the calendar queue. An admin can sync the queue to a Google Calendar sandbox. The Calendar API update is designed to be retryable.
+5. Sampling is steered by the fairness rule. Drivers whose single change would breach the group-burden limit are removed before sampling, and the offline sampler builds plans whose cumulative gap stays within the limit with no overlapping new classes for one trainer. On the packaged scenario this raised valid candidates from 2/48 to 48/48. The hosted run before the fix returned 0 of 6.
+6. Admin approval revalidates a plan before committing its changes. Affected trainers see the approved alert. The approval transaction places changed sessions in the calendar queue. An admin can sync the queue to a Google Calendar sandbox. The Calendar API update is designed to be retryable.
+
+## Agent observability
+
+The planner is a LangGraph agent. Its LLM backend is self-hosted Ollama (Qwen2.5 7B) when `OLLAMA_BASE_URL` is set, otherwise OpenAI, and the offline sampler when neither is configured. A LangChain callback handler attached to the graph invocation records the run tree: the graph, each select, validate and rank node, the router, and every model call, with latency, tokens and errors. The admin Observability tab shows per-run timelines and summary figures over the last 100 runs (p50 and p95 latency, model error rate, tokens, candidate pass rate). With `LANGSMITH_TRACING` and `LANGSMITH_API_KEY` set, LangChain exports the same tree to LangSmith, tagged with the app's run ID so local and LangSmith traces can be matched.
 
 ## Prototype verification
 
@@ -57,5 +62,7 @@ The [Responsible AI evaluation](RESPONSIBLE_AI_REPORT.md) records the catch-rate
 | Hallucination: catch rate of invalid references | 6/6 fixed cases and 2,680/2,680 randomized cases |
 | Fairness: burden not concentrated on one group | Group-burden rule by shift and nationality; ablation in the RAI report |
 | Full audit log of agent decisions | `decision` table and Agent Log, including fall-out cancellations and rebookings |
+| Agentic LLM planner | LangGraph agent with self-hosted Ollama (Qwen2.5 7B) or OpenAI selecting from a bounded action catalog |
+| Agent observability | LangChain callback traces in the admin Observability tab; optional LangSmith export (`observability.py`) |
 
 The project brief (*GenAI Project Ideas*, topic 5) lists the team deliverables on page 1 and the topic requirements on page 3.

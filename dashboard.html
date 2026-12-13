@@ -62,6 +62,17 @@ dialog::backdrop { background: #14273d66; }
 #overrideForm label { display: flex; margin-block: 12px; }
 #overrideForm :is(select, textarea) { max-width: 100%; }
 #overrideActions button { margin: 4px 0 4px 8px; }
+.obs-kpis { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; margin-top:8px; }
+.obs-kpi { border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:var(--surface-tint); }
+.obs-kpi b { display:block; font-size:1.35rem; color:var(--ink); }
+.obs-kpi span { font-size:.8rem; color:var(--muted); }
+.obs-pill { display:inline-block; padding:2px 10px; border-radius:999px; font-size:.8rem; border:1px solid var(--line); margin-right:6px; }
+.obs-on { background:var(--blue); color:var(--on-accent); border-color:var(--blue); }
+.obs-err { color:var(--error); font-weight:600; }
+.obs-row { display:grid; grid-template-columns:minmax(180px,34%) 1fr 90px; gap:8px; align-items:center; font-size:.85rem; padding:3px 0; border-bottom:1px solid var(--line-subtle); }
+.obs-track { position:relative; height:12px; background:var(--surface-tint); border-radius:6px; }
+.obs-bar { position:absolute; top:0; height:12px; border-radius:6px; background:var(--chart-actual); min-width:2px; }
+.obs-bar.llm { background:var(--chart-forecast); } .obs-bar.error { background:var(--error); }
 </style>
 <body class="workspace">
 <header class="workspace-header">
@@ -78,6 +89,7 @@ dialog::backdrop { background: #14273d66; }
   <a href="#driver-trainee-logins" id="directoryLink">Driver &amp; Trainee Logins</a>
   <a href="#messages" id="messagesLink">Message Dashboard</a>
   <a href="#agent-log" id="agentLogLink">Agent Log</a>
+  <a href="#observability" id="obsLink">Observability</a>
 </nav>
 <h1 id="pageTitle">Tracking Engine</h1>
 <div class="review"><label>Review date <input id="date" type="date"></label><span id="snapshot"></span></div>
@@ -212,6 +224,15 @@ dialog::backdrop { background: #14273d66; }
     <div id="adminMessages"></div>
   </section>
 </div>
+<div id="obsPanel" hidden>
+  <section class="card"><h2>Agent and tracing</h2>
+  <p>Every planner run is traced with LangChain callbacks: the LangGraph run, its select, validate and rank nodes, and each model call. When LangSmith tracing is enabled, the same run tree is exported to LangSmith.</p>
+  <div id="obsStatus"></div>
+  <button id="refreshObs" type="button" class="outline-button">Refresh</button></section>
+  <section class="card"><h2>Last 100 agent runs</h2><div id="obsKpis" class="obs-kpis"></div></section>
+  <section class="card"><h2>Recent agent runs</h2><div id="obsRuns" class="table-scroll"></div></section>
+  <section class="card"><h2>Trace</h2><p id="obsTraceTitle">Select a run to see its node and model-call timeline.</p><div id="obsTrace"></div></section>
+</div>
 <div id="agentLogPanel" hidden>
   <section class="card"><h2>Agent decisions and review history</h2>
   <button id="refreshLog" type="button" class="outline-button">Refresh log</button>
@@ -251,6 +272,7 @@ function switchTab(){
   '#driver-trainee-logins': ['directory', false, loadDirectory],
   '#messages': ['messages', false, loadAdminMessages],
   '#agent-log': ['agentLog', false, loadAgentLog],
+  '#observability': ['obs', false, loadObservability],
  };
  const [active, showDate, loadTab] = tabs[location.hash] ?? tabs['#tracking'];
  for(const [id] of Object.values(tabs)){
@@ -683,6 +705,49 @@ async function loadAgentLog(append=false) {
   if(request===logRequest)el('moreLog').disabled=false;
  }
 }
+
+const ms=v=>v==null?'–':v>=1000?(v/1000).toFixed(1)+' s':Math.round(v)+' ms';
+const pct=v=>v==null?'–':(v*100).toFixed(1)+'%';
+async function loadObservability(){
+ const data=await api('/api/observability');
+ const ls=data.langsmith, ag=data.agent;
+ el('obsStatus').innerHTML=
+  '<p><span class="obs-pill'+(ag.mode==='Offline sampler'?'':' obs-on')+'">Agent: '+esc(ag.mode)+'</span>'+
+  '<span class="obs-pill">Model: '+esc(ag.model)+'</span>'+
+  '<span class="obs-pill'+(ls.enabled?' obs-on':'')+'">LangSmith: '+(ls.enabled?'tracing to '+esc(ls.project):'off')+'</span></p>'+
+  (ls.enabled?'':'<p><small>To export traces, set <code>LANGSMITH_TRACING=true</code>, <code>LANGSMITH_API_KEY</code> and optionally <code>LANGSMITH_PROJECT</code> on the service'+
+   (ls.tracing_flag&&!ls.api_key_set?' (tracing is on but no API key is set)':'')+'. Local traces below are recorded either way.</small></p>')+
+  (ag.mode==='Offline sampler'?'<p class="obs-err">No LLM is connected, so the planner is using the offline sampler. Set OLLAMA_BASE_URL or OPENAI_API_KEY.</p>':'');
+ const k=data.summary;
+ const kpis=[['Runs',k.runs],['p50 run',ms(k.p50_run_ms)],['p95 run',ms(k.p95_run_ms)],['p50 model call',ms(k.p50_llm_ms)],
+  ['p95 model call',ms(k.p95_llm_ms)],['Model calls',k.llm_calls],['Model error rate',pct(k.llm_error_rate)],['Tokens',k.tokens],
+  ['Candidate pass rate',pct(k.candidate_pass_rate)],['Failed runs',k.failed_runs]];
+ el('obsKpis').innerHTML=kpis.map(([l,v])=>'<div class="obs-kpi"><b>'+esc(v)+'</b><span>'+esc(l)+'</span></div>').join('');
+ if(!data.runs.length){el('obsRuns').innerHTML='<p>No traced runs yet. Generate options in the Sampler to record one.</p>';return}
+ el('obsRuns').innerHTML='<table><thead><tr>'+['Started (UTC)','Agent','Model','Duration','Valid / tried','Model calls','Tokens','Status','',''].map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+
+  data.runs.map(r=>'<tr><td>'+esc(r.started)+'</td><td>'+esc(r.mode)+'</td><td>'+esc(r.model)+'</td><td>'+ms(r.duration_ms)+'</td><td>'+
+   esc(r.valid)+' / '+esc((r.valid||0)+(r.rejected||0))+'</td><td>'+esc(r.llm_calls)+(r.llm_errors?' <span class="obs-err">('+esc(r.llm_errors)+' failed)</span>':'')+'</td><td>'+
+   esc((r.prompt_tokens||0)+(r.completion_tokens||0))+'</td><td'+(r.status==='ok'?'':' class="obs-err"')+'>'+esc(r.status)+'</td>'+
+   '<td><button type="button" class="outline-button" data-trace="'+esc(r.run_id)+'">View trace</button></td><td>'+
+   (r.langsmith_url?'<a href="'+esc(r.langsmith_url)+'" target="_blank" rel="noopener">LangSmith</a>':'')+'</td></tr>').join('')+'</tbody></table>';
+ el('obsRuns').querySelectorAll('[data-trace]').forEach(b=>b.onclick=()=>run(()=>loadTrace(b.dataset.trace)));
+}
+async function loadTrace(id){
+ const {trace,spans}=await api('/api/observability/trace?run='+encodeURIComponent(id));
+ const t0=spans.length?Math.min(...spans.map(s=>s.start_ms||0)):0;
+ const total=Math.max(1,Math.max(...spans.map(s=>(s.start_ms||0)+(s.duration_ms||0)))-t0);
+ el('obsTraceTitle').innerHTML=esc(`Run ${trace.run_id.slice(0,8)} · ${trace.mode} · ${ms(trace.duration_ms)} · ${spans.length} spans`)+
+  (trace.error?' · <span class="obs-err">'+esc(trace.error)+'</span>':'')+
+  (trace.langsmith_url?' · <a href="'+esc(trace.langsmith_url)+'" target="_blank" rel="noopener">Open in LangSmith</a>':'');
+ el('obsTrace').innerHTML=spans.map(s=>{
+  const left=100*((s.start_ms||0)-t0)/total, width=100*(s.duration_ms||0)/total;
+  const tok=(s.prompt_tokens||0)+(s.completion_tokens||0);
+  return '<div class="obs-row" title="'+esc(s.error||'')+'"><span style="padding-left:'+(s.depth*14)+'px">'+esc(s.name)+
+   (s.kind==='llm'?' · model':'')+(tok?' · '+tok+' tok':'')+'</span><div class="obs-track"><div class="obs-bar'+(s.status==='error'?' error':s.kind==='llm'?' llm':'')+
+   '" style="left:'+left.toFixed(2)+'%;width:'+Math.max(.3,width).toFixed(2)+'%"></div></div><span'+(s.status==='error'?' class="obs-err"':'')+'>'+ms(s.duration_ms)+'</span></div>';
+ }).join('');
+}
+el('refreshObs').onclick=()=>run(loadObservability);
 el('refreshLog').onclick=()=>run(()=>loadAgentLog());
 el('moreLog').onclick=()=>run(()=>loadAgentLog(true));
 el('refreshReviews').onclick=()=>run(loadReviews);

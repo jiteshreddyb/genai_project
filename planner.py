@@ -6,6 +6,7 @@ from datetime import date
 from time import monotonic
 from typing import TypedDict
 import engine
+import observability
 from engine import Invalid,audit,catalog,evaluate,require,tracking
 from integrations import model
 from moirai_forecast import ForecastUnavailable, project
@@ -199,10 +200,17 @@ def propose(db, cutoff, n, snapshot):
         if not live:
             by_driver = {}
             year = int(cutoff[:4])
+            classes = []  # new classes already in this plan: (trainer, course, start, end)
             for action in choices:
                 d = action['driver']
                 if d in by_driver or not within_burden(db, year, [*by_driver, d]):
                     continue
+                if 'trainer' in action:
+                    new = (action['trainer'], action['course'], action['start'], action['end'])
+                    # One trainer cannot teach two different classes at overlapping times.
+                    if any(c[0] == new[0] and c != new and c[2] < new[3] and new[2] < c[3] for c in classes):
+                        continue
+                    classes.append(new)
                 by_driver[d] = action
                 if len(by_driver) == 3:
                     break
@@ -293,8 +301,16 @@ def propose(db, cutoff, n, snapshot):
     graph.add_edge('select', 'validate')
     graph.add_conditional_edges('validate', route, {'select': 'select', 'rank': 'rank'})
     graph.add_edge('rank', END)
-    result = graph.compile().invoke(dict(results=[], candidates=[], feedback=[]),
-                                    config={'recursion_limit': 2 * n + 4})
+    # LangChain callbacks trace every node and model call; LangSmith receives the same tree when enabled.
+    observability.init(db)
+    recorder = observability.TraceRecorder(run_id)
+    config = dict(recorder.config(mode=mode, cutoff=cutoff, samples=n), recursion_limit=2 * n + 4)
+    try:
+        result = graph.compile().invoke(dict(results=[], candidates=[], feedback=[]), config=config)
+    except Exception as exc:
+        recorder.save(db, mode=mode, cutoff=cutoff, samples=n, error=f'{type(exc).__name__}: {exc}')
+        raise
+    recorder.save(db, mode=mode, cutoff=cutoff, samples=n)
     return result['plans']
 
 
