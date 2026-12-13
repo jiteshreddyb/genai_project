@@ -91,6 +91,8 @@ def generate(path, year, years, seed, as_of, *, demo_logins=True, disruptions=No
         if demo_logins:
             from logins import sync_logins
             new_logins = sync_logins(db)
+            from reschedule import seed_fallout
+            seed_fallout(db, as_of)
         if demo_fallout:
             from reschedule import seed_fallout
             seed_fallout(db, as_of)

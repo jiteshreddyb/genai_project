@@ -1,5 +1,7 @@
 # Dynamic Training Efficiency & Smart Calendar Optimiser
 
+See the [Responsible AI statement](RESPONSIBLE_AI.md) for oversight, fairness, privacy and limitations.
+
 Run the local trainer workbench with Python 3.11, SQLite 3.38+, and the dependencies in `requirements-moirai.txt`. Moirai 2.0 drives the attendance forecast, year-end shortfall estimates, forecast messages, and redistribution scoring. The bundled scenario covers January 1, 2026 through December 31, 2027, with 40 synthetic drivers, four qualified trainers, two courses and 192 scheduled sessions. Recorded outcomes stop at the November 26, 2026 snapshot.
 
 ## Run the demonstration

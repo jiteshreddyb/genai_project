@@ -448,6 +448,7 @@ if __name__=='__main__':
     import logins
     made=logins.setup_logins(args.db)
     if made:print(f'Created {len(made)} logins; see {args.db.with_suffix(".logins.csv")}',flush=True)
+    conn=connect(args.db);reschedule.seed_fallout(conn,args.snapshot);conn.commit();conn.close()
     server=ThreadingHTTPServer(('127.0.0.1',args.port),Handler)
     server.db_path=args.db;server.snapshot=args.snapshot
     print(f'Open http://127.0.0.1:{args.port}',flush=True)

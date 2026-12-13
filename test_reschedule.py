@@ -4,9 +4,11 @@ Regenerates full scenarios with several seeds (the same call a rerun makes) and 
 one has a fall-out, every affected trainee is notified with at least one valid alternative,
 and that rebooking is safe.
 """
+import shutil
 import sqlite3
 import tempfile
 import unittest
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
@@ -17,10 +19,39 @@ CUTOFF = '2026-11-26'
 SEEDS = (42, 73, 101)
 
 
-def build(seed, tmp):
-    path = Path(tmp) / f'scenario_{seed}.sqlite'
-    simulate.generate(path, 2026, 2, seed, date.fromisoformat(CUTOFF))
-    return sqlite3.connect(path)
+_ROOT = None
+_BASE = {}
+
+
+def setUpModule():
+    global _ROOT
+    _ROOT = tempfile.mkdtemp()
+
+
+def tearDownModule():
+    shutil.rmtree(_ROOT, ignore_errors=True)
+
+
+def base(seed):
+    """Generate each seed once (the same call a rerun makes) and reuse it."""
+    if seed not in _BASE:
+        path = Path(_ROOT) / f'base_{seed}.sqlite'
+        simulate.generate(path, 2026, 2, seed, date.fromisoformat(CUTOFF))
+        _BASE[seed] = path
+    return _BASE[seed]
+
+
+@contextmanager
+def scenario(seed):
+    """A private copy of the generated scenario; the connection is always closed (needed on Windows)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / 'work.sqlite'
+        shutil.copy(base(seed), copy)
+        db = sqlite3.connect(copy)
+        try:
+            yield db
+        finally:
+            db.close()
 
 
 def used(db, sid):
@@ -30,8 +61,7 @@ def used(db, sid):
 class Fallout(unittest.TestCase):
     def test_every_rerun_notifies_with_valid_options(self):
         for seed in SEEDS:
-            with self.subTest(seed=seed), tempfile.TemporaryDirectory() as tmp:
-                db = build(seed, tmp)
+            with self.subTest(seed=seed), scenario(seed) as db:
                 cancelled = db.execute('select session_id from session_cancellation').fetchall()
                 self.assertEqual(len(cancelled), 1, 'each scenario should contain one fall-out')
                 orig = db.execute('select course_id,start from session where id=?', (cancelled[0][0],)).fetchone()
@@ -53,8 +83,7 @@ class Fallout(unittest.TestCase):
                         self.assertFalse(db.execute('select 1 from session_cancellation where session_id=?', (o['session_id'],)).fetchone())
 
     def test_makeup_class_opened(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = build(42, tmp)
+        with scenario(42) as db:
             sid = db.execute('select session_id from session_cancellation').fetchone()[0]
             course, trainer, start = db.execute('select course_id,trainer_id,start from session where id=?', (sid,)).fetchone()
             riders = db.execute('select count(*) from reschedule_notice').fetchone()[0]
@@ -65,8 +94,7 @@ class Fallout(unittest.TestCase):
             self.assertGreaterEqual(made[0][2], riders)
 
     def test_rebooking_is_safe(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = build(42, tmp)
+        with scenario(42) as db:
             drivers = [r[0] for r in db.execute('select driver_id from reschedule_notice order by driver_id')]
             d, other = drivers[0], drivers[1]
             notice = reschedule.notices_for(db, d, CUTOFF)[0]
@@ -82,8 +110,7 @@ class Fallout(unittest.TestCase):
                 reschedule.rebook(db, d, notice['id'], slot, CUTOFF)
 
     def test_nobody_overfills_a_class(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = build(42, tmp)
+        with scenario(42) as db:
             for d in [r[0] for r in db.execute('select driver_id from reschedule_notice order by driver_id')]:
                 n = reschedule.notices_for(db, d, CUTOFF)[0]
                 reschedule.rebook(db, d, n['id'], n['options'][0]['session_id'], CUTOFF)
@@ -93,8 +120,7 @@ class Fallout(unittest.TestCase):
             self.assertEqual(db.execute("select count(*) from reschedule_notice where state='open'").fetchone()[0], 0)
 
     def test_seeding_twice_changes_nothing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            db = build(42, tmp)
+        with scenario(42) as db:
             before = db.execute('select count(*) from reschedule_notice').fetchone()[0]
             self.assertEqual(reschedule.seed_fallout(db, CUTOFF), [])
             self.assertEqual(db.execute('select count(*) from reschedule_notice').fetchone()[0], before)

@@ -7,6 +7,7 @@
 #forecastDraft { white-space: pre-line; }
 #proposals article + article { border-top: 1px solid var(--line); margin-top: 16px; padding-top: 16px; }
 #proposals button { margin-right: 8px; }
+#notices button { margin: 4px 8px 4px 0; }
 </style>
 <body class="workspace">
 <header class="workspace-header">
@@ -16,6 +17,7 @@
 <main class="workspace-main">
   <h1 id="heading">Driver training</h1>
   <p id="note"></p>
+  <div id="notices"></div>
   <section id="proposalPanel" class="card" hidden>
     <h2>Proposed training changes</h2>
     <p id="proposalStatus" role="status">Loading proposals…</p>
@@ -53,6 +55,42 @@ async function post(path, body={}) {
  const data = await response.json();
  if (!response.ok) throw Error(data.error);
  return data;
+}
+async function loadNotices() {
+ try {
+  const r = await fetch('/api/notices');
+  if (!r.ok) return;
+  const notices = await r.json();
+  const panels = notices.map(n => {
+   const panel = document.createElement('section'), h = document.createElement('h2'), p = document.createElement('p');
+   panel.className = 'card';
+   h.textContent = 'Class cancelled: ' + n.course;
+   p.textContent = n.original_start + ' · ' + n.reason + '. Choose a new slot:';
+   if (!n.options.length) p.textContent += ' No slots are free right now; please contact your administrator.';
+   panel.append(h, p);
+   for (const o of n.options) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'outline-button';
+    b.textContent = o.start + ' · ' + o.trainer + ' · ' + o.seats_left + ' seat(s) left' + (o.same_year ? '' : ' · counts toward ' + o.year);
+    b.onclick = async () => {
+     panel.querySelectorAll('button').forEach(x => x.disabled = true);
+     try {
+      await post('/api/reschedule', {notice_id: n.id, session_id: o.session_id});
+      location.reload();
+     } catch (error) {
+      el('note').textContent = error.message;
+      panel.querySelectorAll('button').forEach(x => x.disabled = false);
+     }
+    };
+    panel.append(b);
+   }
+   return panel;
+  });
+  el('notices').replaceChildren(...panels);
+ } catch (error) {
+  el('note').textContent = error.message;
+ }
 }
 async function loadProposals(trainer) {
  const panel=el('proposalPanel'), list=el('proposals'), status=el('proposalStatus');
@@ -191,6 +229,7 @@ async function load(){
  el('refreshProposals').onclick=()=>loadProposals(trainer);
  loadProposals(trainer);
  loadShortfalls(trainer);
+ if(!trainer)loadNotices();
  const res=await fetch('/api/workspace');if(!res.ok)throw Error('Could not load workspace');
  const d=await res.json();el('note').textContent=d.name+' · Attendance snapshot '+d.snapshot+(d.scenario?' · Seed '+d.scenario.seed:'');
  if(trainer) {
