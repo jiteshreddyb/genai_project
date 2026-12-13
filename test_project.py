@@ -33,6 +33,31 @@ class Workflow(unittest.TestCase):
         a=next(a for a in self.options if 'trainer' in a)
         for bad in [dict(a,driver=-10),dict(driver=a['driver'],slot=99999),dict(a,trainer=-1),dict(a,course=-2),dict(a,start='2026-12-32'),dict(driver=a['driver'],slot=89,**{'from':-5})]:
             with self.subTest(bad=bad),self.assertRaises(engine.Invalid):self.trial([bad])
+    def test_catalog_offers_only_conflict_free_actions(self):
+        from datetime import date as _d
+        path=Path(self.path).with_name('seed42.sqlite')
+        generate(path,2026,2,42,_d.fromisoformat(self.day),demo_logins=False)
+        db=engine.connect(path);self.addCleanup(db.close);engine.init(db)
+        targets,_=engine.tracking(db,self.day)
+        for a in engine.catalog(db,self.day,targets):
+            db.execute('savepoint c')
+            try:
+                try:engine.evaluate(db,[a],self.day,targets)
+                except engine.Invalid as exc:self.assertIn('burden',str(exc),a)
+            finally:db.execute('rollback to c');db.execute('release c')
+    def test_offline_sampler_respects_prior_burden(self):
+        import os
+        # Existing day-shift burden leaves little room; the sampler must steer toward feasible drivers.
+        day=[t['driver_id'] for t in self.targets if t['shift_group']=='day']
+        with self.db:
+            self.db.execute("insert into plan(id,state) values('prior','accepted')")
+            self.db.executemany("insert into burden values(?,2026,'prior')",[(d,) for d in sorted(set(day))[:3]])
+        with patch.dict(os.environ,{},clear=False):
+            for key in ('OPENAI_API_KEY','OLLAMA_BASE_URL'):os.environ.pop(key,None)
+            with patch.object(planner,'project',side_effect=ForecastUnavailable('offline')):
+                plans=planner.propose(self.db,self.day,6,self.day)
+        self.assertGreaterEqual(len(plans),4)
+        for plan in plans:self.assertLessEqual(plan['burden_gap'],engine.BURDEN_LIMIT)
     def test_shift_capacity_fairness(self):
         a=next(a for a in self.options if 'trainer' in a)
         with self.db:self.db.execute('insert into shift(driver_id,start,end) values(?,?,?)',(a['driver'],a['start'],a['end']))

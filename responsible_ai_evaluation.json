@@ -1,0 +1,183 @@
+{
+  "cutoff": "2026-11-26",
+  "scenarios": [
+    "fixture",
+    "42",
+    "73",
+    "101",
+    "202"
+  ],
+  "rng_seed": 2026,
+  "catch_rate": {
+    "caught": 2680,
+    "injected": 2680,
+    "rate": 1.0
+  },
+  "per_category": {
+    "non-existent driver": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Unknown driver"
+    },
+    "non-existent slot": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Unknown slot"
+    },
+    "non-existent trainer": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Unknown qualified trainer window"
+    },
+    "non-existent course": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Unknown qualified trainer window"
+    },
+    "fabricated trainer window": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Unknown qualified trainer window"
+    },
+    "non-existent move source": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Invalid move source"
+    },
+    "move source not booked by driver": {
+      "caught": 160,
+      "missed": 0,
+      "not_applicable": 40,
+      "top_reason": "Invalid move source"
+    },
+    "slot before planning cutoff": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Outside planning horizon"
+    },
+    "over-capacity slot": {
+      "caught": 160,
+      "missed": 0,
+      "not_applicable": 40,
+      "top_reason": "Capacity exceeded"
+    },
+    "cancelled session": {
+      "caught": 160,
+      "missed": 0,
+      "not_applicable": 40,
+      "top_reason": "Session was cancelled"
+    },
+    "non-integer reference": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Expected integer reference"
+    },
+    "unknown action field": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Unknown action fields"
+    },
+    "same driver changed twice": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Repeated driver in proposal"
+    },
+    "driver shift / rest conflict": {
+      "caught": 200,
+      "missed": 0,
+      "not_applicable": 0,
+      "top_reason": "Shift or rest conflict"
+    }
+  },
+  "valid_controls": {
+    "accepted": 5573,
+    "burden-limited": 76,
+    "false_rejection_rate": 0.0,
+    "burden_limited_rate": 0.0135,
+    "rejection_reasons": {
+      "Group burden disparity above 0.25 changes per driver": 76
+    }
+  },
+  "fairness_ablation": {
+    "fixture": {
+      "limit": 0.25,
+      "without_rule": {
+        "n": 243,
+        "mean_gap": 0.278,
+        "max_gap": 0.75
+      },
+      "with_rule": {
+        "n": 175,
+        "mean_gap": 0.205,
+        "max_gap": 0.25
+      },
+      "rejected_for_concentration": 68
+    },
+    "42": {
+      "limit": 0.25,
+      "without_rule": {
+        "n": 263,
+        "mean_gap": 0.315,
+        "max_gap": 1.0
+      },
+      "with_rule": {
+        "n": 140,
+        "mean_gap": 0.193,
+        "max_gap": 0.25
+      },
+      "rejected_for_concentration": 123
+    },
+    "73": {
+      "limit": 0.25,
+      "without_rule": {
+        "n": 264,
+        "mean_gap": 0.303,
+        "max_gap": 0.857
+      },
+      "with_rule": {
+        "n": 133,
+        "mean_gap": 0.185,
+        "max_gap": 0.25
+      },
+      "rejected_for_concentration": 131
+    },
+    "101": {
+      "limit": 0.25,
+      "without_rule": {
+        "n": 271,
+        "mean_gap": 0.3,
+        "max_gap": 0.857
+      },
+      "with_rule": {
+        "n": 142,
+        "mean_gap": 0.19,
+        "max_gap": 0.25
+      },
+      "rejected_for_concentration": 129
+    },
+    "202": {
+      "limit": 0.25,
+      "without_rule": {
+        "n": 255,
+        "mean_gap": 0.324,
+        "max_gap": 0.75
+      },
+      "with_rule": {
+        "n": 116,
+        "mean_gap": 0.192,
+        "max_gap": 0.25
+      },
+      "rejected_for_concentration": 139
+    }
+  }
+}

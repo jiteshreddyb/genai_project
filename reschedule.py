@@ -27,8 +27,15 @@ def _rows(db, sql, params=()):
     return [dict(zip(names, r)) for r in cur.fetchall()]
 
 
+def _audit(db, kind, data):
+    """Record fall-out events in the shared decision log (same table as planner decisions)."""
+    import json
+    db.execute('insert into decision(kind,detail) values(?,?)', (kind, json.dumps(data)))
+
+
 def init_reschedule(db):
     db.executescript("""
+    CREATE TABLE IF NOT EXISTS decision(id INTEGER PRIMARY KEY,ts TEXT DEFAULT CURRENT_TIMESTAMP,kind TEXT,detail TEXT);
     CREATE TABLE IF NOT EXISTS session_cancellation(
         session_id INTEGER PRIMARY KEY,
         reason TEXT NOT NULL,
@@ -60,7 +67,9 @@ def cancel_session(db, session_id, reason=DEFAULT_REASON):
                    (session_id,))
         db.executemany('insert or ignore into reschedule_notice(driver_id,session_id,reason) values(?,?,?)',
                        [(d, session_id, reason) for d in riders])
-        _open_makeup(db, session_id, riders)
+        makeup = _open_makeup(db, session_id, riders)
+        _audit(db, 'fallout_cancel', dict(session_id=session_id, reason=reason, notified=riders,
+                                          makeup_session_id=makeup))
     return riders
 
 
@@ -156,6 +165,8 @@ def rebook(db, driver_id, notice_id, new_session_id, cutoff):
         db.execute("insert into attendance values(?,?,'booked')", (driver_id, new_session_id))
         db.execute("update reschedule_notice set state='rebooked', new_session_id=? where id=?",
                    (new_session_id, notice_id))
+        _audit(db, 'fallout_rebook', dict(driver_id=driver_id, notice_id=notice_id,
+                                          from_session_id=n[0], to_session_id=new_session_id))
         db.commit()
     except BaseException:
         db.rollback()

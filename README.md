@@ -76,6 +76,28 @@ The planner uses Qwen2.5 7B when `OLLAMA_BASE_URL` is set. Ollama takes preceden
 
 For local use, keep Ollama running, run `ollama pull qwen2.5:7b`, and launch the training app with `OLLAMA_BASE_URL=http://127.0.0.1:11434`.
 
+## Agent observability (LangChain + LangSmith)
+
+The admin **Observability** tab shows how the planner agent behaves. Each **Generate options** run passes a LangChain callback handler (`observability.TraceRecorder`) to the LangGraph `invoke` config. LangChain propagates it into the select, validate and rank nodes, the router, and every ChatOllama or ChatOpenAI call, so the app records:
+
+- run duration, agent backend and model, valid and rejected candidates, and status (`ok`, `degraded` when a model call failed, or `error`)
+- every node and model call as a span with start offset, latency, token usage and errors
+- summary figures over the last 100 runs: p50 and p95 run and model-call latency, model error rate, total tokens and candidate pass rate
+
+Traces are stored in the `agent_trace` and `agent_span` SQLite tables, so the panel works with no external service. To also export the same run tree to LangSmith, set these on the service and restart:
+
+```sh
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=<your LangSmith key>
+LANGSMITH_PROJECT=driver-training-agent   # optional, defaults to "default"
+```
+
+Runs are tagged `planner` plus the backend, named `training-redistribution-agent`, and carry `app_run_id`, cutoff, model and sample count as metadata. When LangSmith is on, each recent run in the panel links to its LangSmith trace. The panel reports whether tracing is active but never shows the key.
+
+## Planner sampling and the fairness rule
+
+The action catalog applies the checker's driver rules (shift buffer and booking overlap) to new-session windows as well as to seats. Before sampling, the planner drops drivers whose single change would already breach the 0.25 group-burden limit. The offline sampler also adds drivers one at a time while the cumulative gap stays within the limit, and never puts one trainer in two overlapping new classes. The checker still validates every candidate. These steps stop the sampler from spending draws on plans the rules will reject. On the packaged scenario, offline runs went from 2 of 48 valid candidates to 48 of 48. The `ranked` decision records the catalog size and the burden-feasible subset.
+
 ## Tracking and constraints
 
 Open **Training calendar** to browse the saved schedule by month or year. Select a day to see sessions, trainers and available seats. From the attendance snapshot onward, **Review in planner** sets that day as the redistribution review date. Trainers see their assigned classes, and trainees see their own sessions and attendance.
@@ -102,6 +124,10 @@ See the [technical report](TECHNICAL_REPORT.md) and [Responsible AI evaluation](
 python3 -m unittest -v
 ```
 
+Run `python3 evaluate_responsible_ai.py` to regenerate `responsible_ai_evaluation.json` (randomized catch rate over 14 injection categories, valid-action false rejections and a fairness ablation).
+
+`test_observability.py` checks that a planner run records the graph, node and model-call spans, that failed runs are saved with their error, that the LangSmith status never exposes the key, and that only admins can reach the panel's API.
+
 Tests cover reproducible generation, the forecast calculation, fabricated references, capacity, rest, fairness, load-balancing moves, approval idempotence, the dashboard handlers and calendar conflict retries. External provider tests use controlled responses. Six injected invalid references cover driver, slot, trainer, course, window and move source. This test suite measures detection on those examples only.
 
 The admin **Agent Log** shows model selections, constraint results, ranked candidates, manual overrides, participant responses and calendar application. Use **Load older entries** to browse the active scenario’s log. The same records are available in the SQLite `decision` table.
@@ -116,6 +142,9 @@ The admin **Agent Log** shows model selections, constraint results, ranked candi
 | plan_reviews.py | Scoped proposal reviews and manual plan revisions |
 | integrations.py | OpenAI and Google Calendar HTTP adapters |
 | app.py / dashboard.html | Local API and trainer workbench |
+| observability.py | LangChain trace recorder, LangSmith status and the Observability panel API |
+| reschedule.py | Trainer fall-out, make-up classes and audited trainee rebooking |
+| evaluate_responsible_ai.py | Randomized catch-rate, false-rejection and fairness-ablation evaluation |
 | test_project.py | Repeatable checks using isolated copies of the database |
 
 ## Two-field roster VAE

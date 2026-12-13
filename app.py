@@ -17,6 +17,7 @@ from engine import calendar_series,calendar_sessions,calendar_years,connect,init
 from planner import propose,accept,planner_mode
 from engine import group_burden
 import plan_reviews
+import observability
 import scenarios
 from integrations import publish, publish_trainee, trainee_calendar
 from moirai_forecast import ForecastUnavailable, compare, project
@@ -260,6 +261,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send(200, dict(snapshot=as_of,
                         years={year: group_burden(db, year) for year in calendar_years(db)},
                         events=dict(db.execute('select kind,count(*) from decision group by kind'))))
+            if url.path=='/api/observability':
+                return self.send(200, dict(observability.overview(db), agent=dict(
+                    mode=planner_mode(), model=observability.model_label(planner_mode()))))
+            if url.path=='/api/observability/trace':
+                return self.send(200, observability.spans(db, parse_qs(url.query).get('run', [''])[0]))
             if url.path=='/api/agent-log':
                 cursor = parse_qs(url.query).get('before')
                 events = rows(db, 'select id,ts,kind,detail from decision '
