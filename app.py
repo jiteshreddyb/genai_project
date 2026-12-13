@@ -390,7 +390,7 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute('delete from login_session where key=?',(auth.digest(auth.cookie(self.headers,'training_session')),))
             return self.redirect('/','',0)
 
-        if user.get('subject','').startswith('viewer:'):
+        if user.get('subject','').startswith('viewer:') and self.path != '/api/workspace/proposals/respond':
             return self.send(403, {'error':'Read-only portal preview. Sign in with a regular account to make changes.'})
         if self.path=='/api/reschedule' and user['role']=='trainee':
             try:

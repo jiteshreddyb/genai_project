@@ -132,7 +132,6 @@ async function loadProposals(trainer) {
     for (const [response,label] of [['approved','Approve'],['declined','Decline']]) {
      const button=document.createElement('button');
      button.type='button';
-     button.disabled=readOnly;
      button.textContent=label;
      if(response==='declined')button.className='outline-button';
      button.onclick=async()=>{
