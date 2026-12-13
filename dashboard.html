@@ -717,7 +717,7 @@ async function loadObservability(){
   '<span class="obs-pill'+(ls.enabled?' obs-on':'')+'">LangSmith: '+(ls.enabled?'tracing to '+esc(ls.project):'off')+'</span></p>'+
   (ls.enabled?'':'<p><small>To export traces, set <code>LANGSMITH_TRACING=true</code>, <code>LANGSMITH_API_KEY</code> and optionally <code>LANGSMITH_PROJECT</code> on the service'+
    (ls.tracing_flag&&!ls.api_key_set?' (tracing is on but no API key is set)':'')+'. Local traces below are recorded either way.</small></p>')+
-  (ag.mode==='Offline sampler'?'<p class="obs-err">No LLM is connected, so the planner is using the offline sampler. Set OLLAMA_BASE_URL or OPENAI_API_KEY.</p>':'');
+  (ag.mode==='Offline sampler'?'<p class="obs-err">No LLM is connected, so the planner is using the offline sampler. Set GROQ_API_KEY (free tier), OLLAMA_BASE_URL or OPENAI_API_KEY.</p>':'');
  const k=data.summary;
  const kpis=[['Runs',k.runs],['p50 run',ms(k.p50_run_ms)],['p95 run',ms(k.p95_run_ms)],['p50 model call',ms(k.p50_llm_ms)],
   ['p95 model call',ms(k.p95_llm_ms)],['Model calls',k.llm_calls],['Model error rate',pct(k.llm_error_rate)],['Tokens',k.tokens],

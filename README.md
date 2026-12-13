@@ -65,6 +65,17 @@ python app.py
 
 The keys are SQLite driver IDs. Run `sqlite3 dual_vae_scenario.sqlite 'SELECT id, name FROM driver ORDER BY id;'` to look them up. Sign in as the corresponding trainee and choose **Sync my bookings**. The app publishes that trainee’s booked sessions from the attendance snapshot onward. Run sync again after an approved schedule change to remove cancelled bookings and publish their replacements. Synced events include the course and Dubai session times. Existing sign-in uses the project account, and the server handles Google authorization. Keep each sandbox calendar assigned to the same trainee for the life of the demo. If you change an assignment, remove the old events from the previous sandbox calendar.
 
+## Groq (free hosted LLM)
+
+The planner agent can use Groq's free tier instead of a paid or self-hosted model. Create a key at console.groq.com (no card needed) and set it on the service:
+
+```sh
+GROQ_API_KEY=<your Groq key>
+GROQ_MODEL=openai/gpt-oss-20b   # optional; gpt-oss models support strict JSON-schema output on Groq
+```
+
+Mode priority is Ollama, then Groq, then OpenAI, then the offline sampler. In Groq mode, `ChatGroq` selects plan actions with strict structured output, and the top-ranked alert and forecast messages are worded through Groq's OpenAI-compatible endpoint. Nothing is sent to OpenAI. Free-tier requests are rate-limited. A 429 stops the run, ranks the candidates that already passed, records a `provider_error` decision and marks the trace **degraded** in the Observability tab. Each Generate options run makes one model call per sample plus one alert call.
+
 ## Ollama on Render
 
 The planner uses Qwen2.5 7B when `OLLAMA_BASE_URL` is set. Ollama takes precedence over OpenAI for plan selection. Trainer alerts use verified templates in Ollama mode, and the existing OpenAI setting can still serve the separate forecast-draft feature.
@@ -140,7 +151,7 @@ The admin **Agent Log** shows model selections, constraint results, ranked candi
 | engine.py | Forecasting, constrained action catalog, validation, scoring and burden |
 | planner.py | Multi-sample proposals, feedback, alerts and approval |
 | plan_reviews.py | Scoped proposal reviews and manual plan revisions |
-| integrations.py | OpenAI and Google Calendar HTTP adapters |
+| integrations.py | Groq/OpenAI JSON helper and Google Calendar HTTP adapters |
 | app.py / dashboard.html | Local API and trainer workbench |
 | observability.py | LangChain trace recorder, LangSmith status and the Observability panel API |
 | reschedule.py | Trainer fall-out, make-up classes and audited trainee rebooking |

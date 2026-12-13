@@ -8,4 +8,5 @@ pyarrow<21
 langgraph>=1,<2
 langchain-openai>=1,<2
 langchain-ollama>=1,<2
+langchain-groq>=1,<2
 langsmith>=0.3,<1

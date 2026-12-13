@@ -34,7 +34,7 @@ On the seed-42 chronological holdout, the rolling baseline had **5.35 percentage
 
 ## Agent observability
 
-The planner is a LangGraph agent. Its LLM backend is self-hosted Ollama (Qwen2.5 7B) when `OLLAMA_BASE_URL` is set, otherwise OpenAI, and the offline sampler when neither is configured. A LangChain callback handler attached to the graph invocation records the run tree: the graph, each select, validate and rank node, the router, and every model call, with latency, tokens and errors. The admin Observability tab shows per-run timelines and summary figures over the last 100 runs (p50 and p95 latency, model error rate, tokens, candidate pass rate). With `LANGSMITH_TRACING` and `LANGSMITH_API_KEY` set, LangChain exports the same tree to LangSmith, tagged with the app's run ID so local and LangSmith traces can be matched.
+The planner is a LangGraph agent. Its LLM backend is self-hosted Ollama (Qwen2.5 7B) when `OLLAMA_BASE_URL` is set, otherwise Groq's free tier (`openai/gpt-oss-20b` with strict JSON-schema output) when `GROQ_API_KEY` is set, otherwise OpenAI, and the offline sampler when none is configured. A LangChain callback handler attached to the graph invocation records the run tree: the graph, each select, validate and rank node, the router, and every model call, with latency, tokens and errors. The admin Observability tab shows per-run timelines and summary figures over the last 100 runs (p50 and p95 latency, model error rate, tokens, candidate pass rate). With `LANGSMITH_TRACING` and `LANGSMITH_API_KEY` set, LangChain exports the same tree to LangSmith, tagged with the app's run ID so local and LangSmith traces can be matched.
 
 ## Prototype verification
 
@@ -62,7 +62,7 @@ The [Responsible AI evaluation](RESPONSIBLE_AI_REPORT.md) records the catch-rate
 | Hallucination: catch rate of invalid references | 6/6 fixed cases and 2,680/2,680 randomized cases |
 | Fairness: burden not concentrated on one group | Group-burden rule by shift and nationality; ablation in the RAI report |
 | Full audit log of agent decisions | `decision` table and Agent Log, including fall-out cancellations and rebookings |
-| Agentic LLM planner | LangGraph agent with self-hosted Ollama (Qwen2.5 7B) or OpenAI selecting from a bounded action catalog |
+| Agentic LLM planner | LangGraph agent with Groq (free tier), self-hosted Ollama or OpenAI selecting from a bounded action catalog |
 | Agent observability | LangChain callback traces in the admin Observability tab; optional LangSmith export (`observability.py`) |
 
 The project brief (*GenAI Project Ideas*, topic 5) lists the team deliverables on page 1 and the topic requirements on page 3.

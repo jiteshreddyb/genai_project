@@ -1,7 +1,7 @@
 """Agent observability: LangChain callback tracing stored in SQLite, plus LangSmith status.
 
 Every planner run passes a `TraceRecorder` to the LangGraph `invoke` config. LangChain propagates
-callbacks into each graph node and into the ChatOllama / ChatOpenAI calls made inside them, so the
+callbacks into each graph node and into the ChatGroq / ChatOllama / ChatOpenAI calls made inside them, so the
 recorder sees the whole tree: graph -> select / validate / rank nodes -> model calls. Spans are
 buffered in memory (callbacks can arrive from worker threads) and written once the run finishes.
 
@@ -51,6 +51,8 @@ def langsmith_status():
 def model_label(mode):
     if mode == 'Ollama':
         return os.getenv('OLLAMA_MODEL', 'qwen2.5:7b')
+    if mode == 'Groq':
+        return os.getenv('GROQ_MODEL', 'openai/gpt-oss-20b')
     if mode == 'OpenAI':
         return os.getenv('PLANNER_MODEL', 'gpt-4o-mini')
     return 'none (offline sampler)'
@@ -116,7 +118,7 @@ class TraceRecorder(BaseCallbackHandler):
     def on_chain_error(self, error, *, run_id, **kwargs):
         self._end(run_id, 'error', f'{type(error).__name__}: {error}')
 
-    # Model calls (ChatOllama / ChatOpenAI).
+    # Model calls (ChatGroq / ChatOllama / ChatOpenAI).
     def on_chat_model_start(self, serialized, messages, *, run_id, parent_run_id=None, **kwargs):
         self._start(run_id, parent_run_id, self._name(serialized, kwargs, 'chat_model'), 'llm')
 
@@ -149,9 +151,11 @@ class TraceRecorder(BaseCallbackHandler):
             spans = [dict(s) for s in self.spans.values()]
         llm = [s for s in spans if s['kind'] == 'llm']
         counts = dict(db.execute("""select kind,count(*) from decision
-            where kind in ('candidate_valid','candidate_rejected') and json_extract(detail,'$.run_id')=? group by kind""",
+            where kind in ('candidate_valid','candidate_rejected','provider_error') and json_extract(detail,'$.run_id')=? group by kind""",
                                  (self.run_id,)).fetchall())
-        status = 'error' if error else ('degraded' if any(s['status'] == 'error' for s in llm) else 'ok')
+        # Degraded: a model call failed or the provider refused (e.g. a 429 free-tier rate limit).
+        degraded = counts.get('provider_error') or any(s['status'] == 'error' for s in llm)
+        status = 'error' if error else ('degraded' if degraded else 'ok')
         ls = langsmith_status()
         with db:
             db.execute("""insert or replace into agent_trace values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (

@@ -1,13 +1,14 @@
 """Draft forecast messages from numeric results calculated by the application."""
 import os
 
-from integrations import model
+from integrations import llm_provider, model
 
 
 def draft(audience, evidence, facts, options):
     opener = options[0]
     source = 'Template'
-    if os.getenv('OPENAI_API_KEY'):
+    provider = llm_provider()
+    if provider:
         try:
             response = model(dict(
                 task='Choose the best opener for this forecast message. Return JSON with an opener copied exactly from the options.',
@@ -16,9 +17,9 @@ def draft(audience, evidence, facts, options):
             if not isinstance(response, dict) or response.get('opener') not in options:
                 raise ValueError('Invalid forecast draft.')
             opener = response['opener']
-            source = 'OpenAI'
+            source = provider['name']
         except (OSError, ValueError, TypeError, KeyError, IndexError):
-            source = 'Template · OpenAI unavailable or returned an invalid response'
+            source = f"Template · {provider['name']} unavailable or returned an invalid response"
     return dict(message='\n\n'.join([opener, *facts]), source=source)
 
 

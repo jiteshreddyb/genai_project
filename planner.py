@@ -8,7 +8,7 @@ from typing import TypedDict
 import engine
 import observability
 from engine import Invalid,audit,catalog,evaluate,require,tracking
-from integrations import model
+from integrations import GROQ_DEFAULT_MODEL, model
 from moirai_forecast import ForecastUnavailable, project
 
 
@@ -89,8 +89,11 @@ class PlanningState(TypedDict, total=False):
 
 
 def planner_mode():
+    """Which LLM drives plan selection. Priority: self-hosted Ollama, then Groq, then OpenAI."""
     if os.getenv('OLLAMA_BASE_URL'):
         return 'Ollama'
+    if os.getenv('GROQ_API_KEY'):
+        return 'Groq'
     return 'OpenAI' if os.getenv('OPENAI_API_KEY') else 'Offline sampler'
 
 
@@ -120,6 +123,19 @@ def select_plan(payload, timeout):
             response = selector.invoke(messages)
         except (RequestError, ResponseError, ConnectionError) as exc:
             raise OSError(f'Ollama request failed ({type(exc).__name__})') from exc
+    elif os.getenv('GROQ_API_KEY'):
+        from groq import APIError as GroqError
+        from langchain_groq import ChatGroq
+
+        # gpt-oss models support strict json_schema output on Groq.
+        selector = ChatGroq(model=os.getenv('GROQ_MODEL', GROQ_DEFAULT_MODEL), temperature=.4,
+                            timeout=timeout, max_retries=0).with_structured_output(
+                                Selection, method='json_schema', strict=True, include_raw=True)
+        try:
+            response = selector.invoke(messages)
+        except GroqError as exc:
+            # 429 means the free-tier rate limit was hit; the run stops and ranks what passed.
+            raise OSError(f'Groq request failed ({type(exc).__name__})') from exc
     else:
         from langchain_openai import ChatOpenAI
         from openai import APIError
@@ -280,7 +296,7 @@ def propose(db, cutoff, n, snapshot):
             plan.pop('signature')
             # The top-ranked draft may use the wording helper. Other alerts use the same verified facts.
             alert = trainer_alert(db, plan['actions'], plan,
-                                  mode == 'OpenAI' and index == 0 and monotonic() < deadline, run_id, sample,
+                                  mode in ('OpenAI', 'Groq') and index == 0 and monotonic() < deadline, run_id, sample,
                                   'Moirai' if projection else 'The observed attendance baseline')
             db.execute('insert into plan(id,cutoff,actions,score,alert,forecast_key) values(?,?,?,?,?,?)',
                        (plan['id'], cutoff, json.dumps(plan['actions']), plan['score'], alert, forecast['key']))

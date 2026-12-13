@@ -12,9 +12,27 @@ def request(url,token,payload,method='POST'):
     with urlopen(req,timeout=35) as response:
         return None if response.status == 204 else json.load(response)
 
+GROQ_DEFAULT_MODEL = 'openai/gpt-oss-20b'
+
+
+def llm_provider():
+    """The hosted LLM for wording helpers: Groq when GROQ_API_KEY is set, else OpenAI, else None."""
+    if os.getenv('GROQ_API_KEY'):
+        return dict(name='Groq', url='https://api.groq.com/openai/v1/chat/completions',
+                    key=os.environ['GROQ_API_KEY'], model=os.getenv('GROQ_MODEL', GROQ_DEFAULT_MODEL))
+    if os.getenv('OPENAI_API_KEY'):
+        return dict(name='OpenAI', url='https://api.openai.com/v1/chat/completions',
+                    key=os.environ['OPENAI_API_KEY'], model=os.getenv('PLANNER_MODEL', 'gpt-4o-mini'))
+    return None
+
+
 def model(prompt):
-    response=request('https://api.openai.com/v1/chat/completions',os.environ['OPENAI_API_KEY'],{
-        'model':os.getenv('PLANNER_MODEL','gpt-4o-mini'),'temperature':.85,'response_format':{'type':'json_object'},
+    """One JSON-mode chat completion. Both providers use the OpenAI chat-completions format."""
+    provider = llm_provider()
+    if not provider:
+        raise OSError('No LLM provider configured')
+    response=request(provider['url'],provider['key'],{
+        'model':provider['model'],'temperature':.85,'response_format':{'type':'json_object'},
         'messages':[{'role':'system','content':'You plan synthetic driver training. Return only the requested JSON. Use only supplied evidence.'},{'role':'user','content':json.dumps(prompt)}]})
     return json.loads(response['choices'][0]['message']['content'])
 
