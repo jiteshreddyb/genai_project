@@ -37,4 +37,25 @@ The [Training Portal](https://portal.f437.xyz) is the shared sign-in for trainer
 
 Run `python3 -m unittest -v` from the project directory. Automated checks cover seeded generation, role scoping, forecast arithmetic, candidate validation, ranking and approval, trainer alert access, audit correlation and Calendar API request construction and retry. Live OpenAI sampling, Moirai checkpoint inference on the hosted instance, and writes to the configured Google test calendar need a credentialed demonstration.
 
-The [Responsible AI evaluation](RESPONSIBLE_AI_REPORT.md) records the catch-rate, fairness and audit evidence. The [project brief](https://chatgpt.com/library?file_id=libfile_c35304b27e688191b7f7405d31a4b3ea&account_id=personal) lists the team deliverables and project requirements on pages 1 and 3.
+The [Responsible AI evaluation](RESPONSIBLE_AI_REPORT.md) records the catch-rate, fairness and audit evidence. `evaluate_responsible_ai.py` reproduces the randomized evaluation: 2,680 of 2,680 injected invalid references were caught, no valid catalog action was rejected on a hard constraint, and the burden rule held every accepted plan within a 0.25 group gap, compared with gaps up to 1.0 without it.
+
+## Requirement coverage (Project Ideas brief, topic 5)
+
+| Requirement | Where it is met |
+| --- | --- |
+| Working prototype | `app.py` with dashboard and portal; deployed at admin.f437.xyz and portal.f437.xyz |
+| Technical report | This document |
+| Responsible-AI evaluation report | RESPONSIBLE_AI_REPORT.md, RESPONSIBLE_AI.md |
+| Annual target vs actual tracking | Tracking Engine: completed vs target-pace curves (`engine.tracking`, `calendar_series`) |
+| Shortfall detection and trainer alerts | Projected year-end gap (`training_shortfalls`); trainer alerts on approved plans (`planner.trainer_alert`, `engine.trainer_alerts`) |
+| Smart slot redistribution suggestions | LangGraph planner samples N candidates (`planner.propose`) |
+| Calendar integration | Google Calendar sandbox adapter (`integrations.py`) with retryable event IDs |
+| Synthetic year of targets, calendars, rosters and attendance (graded generator) | Roster VAE and calendar VAE plus seeded simulator (`roster_vae.py`, `calendar_vae.py`, `simulate.py`, `attendance_stream.py`); held-out TVD 0.075 and 0.129 |
+| Completion vs target curves and shortfall-risk forecasting | Rolling baseline and Moirai 2.0 P10/P50/P90 (`moirai_forecast.py`, `train_moirai.py`) |
+| Agent samples N plans, each checked against hard constraints | `engine.catalog`, `engine.apply_action`, `engine.evaluate` (capacity, availability, two-hour rest buffer, overlaps) |
+| Rank valid plans, draft justified alert, write to calendar | Rank node in `planner.propose`, `planner.trainer_alert`, `planner.accept`, calendar queue and sync |
+| Hallucination: catch rate of invalid references | 6/6 fixed cases and 2,680/2,680 randomized cases |
+| Fairness: burden not concentrated on one group | Group-burden rule by shift and nationality; ablation in the RAI report |
+| Full audit log of agent decisions | `decision` table and Agent Log, including fall-out cancellations and rebookings |
+
+The project brief (*GenAI Project Ideas*, topic 5) lists the team deliverables on page 1 and the topic requirements on page 3.

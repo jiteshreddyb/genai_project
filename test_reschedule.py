@@ -128,3 +128,20 @@ class Fallout(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FalloutAudit(unittest.TestCase):
+    def test_cancel_and_rebook_are_in_decision_log(self):
+        with scenario(42) as db:
+            sid = db.execute("""select s.id from session s where s.start>=? and s.id not in
+                (select session_id from session_cancellation) and exists(select 1 from attendance a
+                where a.session_id=s.id and a.status='booked') order by s.start limit 1""", (CUTOFF,)).fetchone()[0]
+            riders = reschedule.cancel_session(db, sid, 'Trainer ill')
+            self.assertTrue(riders)
+            kind, detail = db.execute("select kind,detail from decision where kind='fallout_cancel' order by id desc").fetchone()
+            self.assertIn(f'"session_id": {sid}', detail)
+            notice = reschedule.notices_for(db, riders[0], CUTOFF)[0]
+            new = notice['options'][0]['session_id']
+            reschedule.rebook(db, riders[0], notice['id'], new, CUTOFF)
+            detail = db.execute("select detail from decision where kind='fallout_rebook' order by id desc").fetchone()[0]
+            self.assertIn(f'"to_session_id": {new}', detail)

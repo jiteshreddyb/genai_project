@@ -5,6 +5,7 @@ import uuid
 from datetime import date
 from time import monotonic
 from typing import TypedDict
+import engine
 from engine import Invalid,audit,catalog,evaluate,require,tracking
 from integrations import model
 from moirai_forecast import ForecastUnavailable, project
@@ -40,6 +41,20 @@ def sample_choices(options, rng):
     choices.extend(rng.sample(remaining, min(48 - len(choices), len(remaining))))
     rng.shuffle(choices)
     return choices
+
+
+def within_burden(db, year, drivers):
+    """True when giving each of `drivers` one more change keeps the group-burden gap within the limit."""
+    return engine.group_burden(db, year, set(drivers))['gap'] <= engine.BURDEN_LIMIT + 1e-9
+
+
+def burden_feasible(db, options, cutoff):
+    """Drop actions whose driver alone would breach the group-burden limit, so sampling is steered by
+    the fairness rule instead of only being rejected by it. Falls back to all options if none qualify."""
+    year = int(cutoff[:4])
+    ok = {d for d in {a['driver'] for a in options} if within_burden(db, year, [d])}
+    kept = [a for a in options if a['driver'] in ok]
+    return kept or options
 
 
 def option_evidence(db, options, targets):
@@ -162,6 +177,8 @@ def propose(db, cutoff, n, snapshot):
         forecast = fallback_forecast(cutoff, snapshot)
     targets, _ = tracking(db, cutoff, projection)
     options = catalog(db, cutoff, targets)
+    all_options = len(options)
+    options = burden_feasible(db, options, cutoff)
     if not options:
         audit(db, 'no_options', dict(run_id=run_id, cutoff=cutoff, requested=n, forecast=forecast))
         return []
@@ -181,10 +198,16 @@ def propose(db, cutoff, n, snapshot):
             choices = (previous + [action for action in choices if action not in previous])[:48]
         if not live:
             by_driver = {}
+            year = int(cutoff[:4])
             for action in choices:
-                by_driver.setdefault(action['driver'], action)
+                d = action['driver']
+                if d in by_driver or not within_burden(db, year, [*by_driver, d]):
+                    continue
+                by_driver[d] = action
                 if len(by_driver) == 3:
                     break
+            if not by_driver:
+                by_driver = {choices[0]['driver']: choices[0]}
             return dict(actions=list(by_driver.values()), rejection=None)
         call_started = monotonic()
         try:
@@ -256,7 +279,7 @@ def propose(db, cutoff, n, snapshot):
             plans.append(dict(plan, alert=alert))
         reason = ('provider_error' if state.get('provider_error') else
                   'sample_limit' if len(state['results']) == n else 'time_budget')
-        audit(db, 'ranked', dict(run_id=run_id, mode=mode, requested=n, attempted=len(state['results']),
+        audit(db, 'ranked', dict(run_id=run_id, mode=mode, requested=n, catalog_actions=all_options, burden_feasible_actions=len(options), attempted=len(state['results']),
                                 cutoff=cutoff, forecast=forecast, results=state['results'],
                                 stop_reason=reason, elapsed_ms=round((monotonic() - started) * 1000),
                                 ordered_ids=[plan['id'] for plan in plans]))

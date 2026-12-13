@@ -57,7 +57,9 @@ privacy assessment, consultation with the people affected and a review of the fa
 - Slots offered after a cancellation follow the same kinds of rules and are revalidated at the moment
   of booking, so two trainees cannot take the last seat.
 - Tests inject invalid references (driver, slot, trainer, course, window, move source) and confirm
-  they are rejected. This shows detection on those examples only, not in general.
+  they are rejected. `evaluate_responsible_ai.py` extends this to 2,680 randomized injections in
+  14 categories across five scenarios (all rejected). This shows detection of those error classes,
+  not real provider error rates.
 - `test_reschedule.py` regenerates scenarios with several seeds and checks notices, slot validity,
   capacity and safe rebooking.
 
@@ -67,7 +69,8 @@ privacy assessment, consultation with the people affected and a review of the fa
   recorded in the `decision` table and shown in Decision history.
 - The log is editable by anyone with database write access, so it supports review but is not a
   tamper-proof record.
-- Fall-out cancellations and rebookings are stored in `session_cancellation` and `reschedule_notice`.
+- Fall-out cancellations and rebookings are stored in `session_cancellation` and `reschedule_notice`,
+  and each one is also written to the `decision` log (`fallout_cancel`, `fallout_rebook`).
 
 ## 8. Security
 
@@ -86,8 +89,7 @@ privacy assessment, consultation with the people affected and a review of the fa
 | Demo passwords in a plaintext CSV | Hand out once, delete the file, keep `*.logins.csv` in `.gitignore` |
 | `admin` / `admin` | Replace with a generated password for any shared deployment |
 | No login rate limit or lockout | Add a per-username attempt counter |
-| Fall-out rebooking not written to the `decision` audit log | Log cancel and rebook events there |
 | Fairness covers burden, not outcomes | Report completed-hours gaps by group alongside burden |
 | Synthetic data only | Privacy and fairness review before any real data |
 | Forecasts can be wrong | Keep the human approval step; show uncertainty |
-| Small test sets for detection claims | Expand adversarial tests |
+| Detection evidence uses synthetic injections | Randomized 14-category harness (`evaluate_responsible_ai.py`, 2,680 cases); add captured real-provider outputs |

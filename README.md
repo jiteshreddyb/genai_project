@@ -102,6 +102,8 @@ See the [technical report](TECHNICAL_REPORT.md) and [Responsible AI evaluation](
 python3 -m unittest -v
 ```
 
+Run `python3 evaluate_responsible_ai.py` to regenerate `responsible_ai_evaluation.json` (randomized catch rate over 14 injection categories, valid-action false rejections and a fairness ablation).
+
 Tests cover reproducible generation, the forecast calculation, fabricated references, capacity, rest, fairness, load-balancing moves, approval idempotence, the dashboard handlers and calendar conflict retries. External provider tests use controlled responses. Six injected invalid references cover driver, slot, trainer, course, window and move source. This test suite measures detection on those examples only.
 
 The admin **Agent Log** shows model selections, constraint results, ranked candidates, manual overrides, participant responses and calendar application. Use **Load older entries** to browse the active scenario’s log. The same records are available in the SQLite `decision` table.
@@ -116,6 +118,8 @@ The admin **Agent Log** shows model selections, constraint results, ranked candi
 | plan_reviews.py | Scoped proposal reviews and manual plan revisions |
 | integrations.py | OpenAI and Google Calendar HTTP adapters |
 | app.py / dashboard.html | Local API and trainer workbench |
+| reschedule.py | Trainer fall-out, make-up classes and audited trainee rebooking |
+| evaluate_responsible_ai.py | Randomized catch-rate, false-rejection and fairness-ablation evaluation |
 | test_project.py | Repeatable checks using isolated copies of the database |
 
 ## Two-field roster VAE

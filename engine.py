@@ -217,8 +217,13 @@ def catalog(db,cutoff,targets):
                     (d,k,cutoff,f'{year+1}-01-01',s['capacity']-s['seats_left']+1)).fetchone()
                 if source: options.append(dict(a,**{'from':source[0]}))
         for w in windows[:32]:
-            if w['course_id']==k:
-                options.append(dict(driver=d,trainer=w['trainer_id'],course=k,start=w['start'],end=w['end']))
+            if w['course_id']!=k: continue
+            # Mirror the checker: skip windows that clash with the driver's shifts (incl. rest buffer) or bookings.
+            if db.execute('select 1 from shift where driver_id=? and datetime(start,"-2 hours")<? and datetime(end,"+2 hours")>?',
+                          (d,w['end'],w['start'])).fetchone():continue
+            if db.execute("select 1 from attendance a join session x on x.id=a.session_id where driver_id=? and status in ('booked','present') and x.start<? and x.end>?",
+                          (d,w['end'],w['start'])).fetchone():continue
+            options.append(dict(driver=d,trainer=w['trainer_id'],course=k,start=w['start'],end=w['end']))
     return options
 
 def apply_action(db,a,cutoff):
