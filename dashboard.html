@@ -349,12 +349,12 @@ function renderAccess(){
 }
 function renderGeneratedDrivers(){
  if(!previewData)return;
- const show=hasPasses() && (loginDirectory.scenario?.seed??42)===previewData.seed;
+ const show=Boolean(loginDirectory);
  const accounts=new Map(show?loginDirectory.drivers.map(d=>[d.id,d]):[]);
- el('vaeDrivers').innerHTML=table(['Driver','Shift','Nationality',...(show?['Trainee username','Temporary password']:[])],
+ el('vaeDrivers').innerHTML=table(['Driver','Shift','Nationality',...(show?['Trainee username','Password']:[])],
   previewData.drivers.map(d=>{
    const row=accounts.get(d.id);
-   return [row?.name??d.id,d.shift,d.nationality,...(show?[row?.view_username,row?.view_password]:[])];
+   return [row?.name??d.id,d.shift,d.nationality,...(show?[row?.usernames?.[0]??'—',row?.passwords?.[0]??'—']:[])];
   }));
 }
 function clearPasses(){
@@ -384,15 +384,15 @@ window.addEventListener('pagehide',clearPasses);
 function renderDirectory() {
  if(!loginDirectory)return;
  const query=el('directorySearch').value.trim().toLowerCase();
- const extra=hasPasses()?['View username','Temporary password']:[];
+ const extra=['Password'];
  const rowsFor=(roster,details)=>roster.filter(row=>
-  [row.id,row.name,...details(row),...row.usernames,row.view_username??''].some(value=>String(value).toLowerCase().includes(query))
+  [row.id,row.name,...details(row),...row.usernames,...(row.passwords??[]),row.view_username??''].some(value=>String(value).toLowerCase().includes(query))
  ).map(row=>[row.id,row.name,...details(row),row.demo_access?'Demo access':row.usernames.join(', ')||'—',
-  ...(hasPasses()?[row.view_username,row.view_password]:[])]);
+  ...(hasPasses()?[row.view_username,row.view_password]:[row.passwords?.[0]??'—'])]);
  const drivers=rowsFor(loginDirectory.drivers,row=>[row.shift_group,row.nationality]);
  const trainers=rowsFor(loginDirectory.trainers,row=>[row.courses.join(', ')]);
- el('driverDirectory').innerHTML=drivers.length?table(['Roster ID','Driver','Shift','Nationality','Regular login',...extra],drivers):'No matching drivers.';
- el('trainerDirectory').innerHTML=trainers.length?table(['Roster ID','Trainer','Qualified courses','Regular login',...extra],trainers):'No matching trainers.';
+ el('driverDirectory').innerHTML=drivers.length?table(['Roster ID','Driver','Shift','Nationality','Regular username',...extra],drivers):'No matching drivers.';
+ el('trainerDirectory').innerHTML=trainers.length?table(['Roster ID','Trainer','Qualified courses','Trainer username',...extra],trainers):'No matching trainers.';
  el('directoryStatus').textContent=drivers.length+' of '+loginDirectory.drivers.length+' drivers · '+
   trainers.length+' of '+loginDirectory.trainers.length+' trainers'+(loginDirectory.preview?' · Synthetic demo roster':'');
 }
@@ -761,10 +761,8 @@ el('generate').onclick=()=>run(async()=>{el('generate').disabled=true;message('S
 el('sync').onclick=()=>run(async()=>{const r=await api('/api/sync',{});await load();message(r.synced+' events synced.')});
 el('date').onchange=()=>{el('generate').disabled=true;el('plans').replaceChildren();clearMoirai();run(load)};switchTab();run(load);run(showGeneratedCalendar);
 renderAccess();
-if(sessionStorage.getItem('showGeneratedAccess')){
- sessionStorage.removeItem('showGeneratedAccess');
- issuePasses();
-}
+sessionStorage.removeItem('showGeneratedAccess');
+run(loadDirectory);
 </script>
 </body>
 </html>

@@ -9,7 +9,7 @@ import re
 from tempfile import TemporaryDirectory
 
 from disruptions import PROFILES
-from logins import revoke_view_logins
+from logins import revoke_view_logins, reset_roster_logins
 from engine import calendar_years, connect, init, init_plan_reviews
 from simulate import generate
 
@@ -82,5 +82,6 @@ def activate(base, snapshot, body):
                 impacted += db.execute('SELECT count(*) FROM reschedule_notice').fetchone()[0]
         result = dict(id=key, seed=seed, profile=profile, snapshot=snapshot, causes=causes,
                       affected_bookings=impacted, cancelled_classes=cancelled)
+        reset_roster_logins(registry)
         registry.execute("INSERT OR REPLACE INTO setting VALUES ('active_scenario', ?)", (json.dumps(result),))
         return result

@@ -201,11 +201,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def login_directory(self, db):
         preview = getattr(self.server, 'preview', False)
-        usernames = defaultdict(list)
+        credentials = defaultdict(list)
         if not preview:
             with closing(connect(self.server.db_path)) as accounts:
                 for account in logins.roster_logins(accounts):
-                    usernames[account['role'], account['entity']].append(account['username'])
+                    credentials[account['role'], account['entity']].append(account)
         drivers = rows(db, 'select id,name,shift_group,nationality from driver order by id')
         trainers = rows(db, 'select id,name from trainer order by id')
         qualifications = defaultdict(list)
@@ -216,7 +216,9 @@ class Handler(BaseHTTPRequestHandler):
             trainer['courses'] = qualifications[trainer['id']]
         for role, roster in (('trainee', drivers), ('trainer', trainers)):
             for member in roster:
-                member['usernames'] = usernames[role, member['id']]
+                accounts = credentials[role, member['id']]
+                member['usernames'] = [account['username'] for account in accounts]
+                member['passwords'] = [account['password'] for account in accounts]
                 member['demo_access'] = preview and member['id'] == 1
         return dict(drivers=drivers, trainers=trainers, preview=preview)
 

@@ -86,9 +86,9 @@ class ProductionPortals(unittest.TestCase):
                     self.assertEqual(directory['trainers'][0]['usernames'], ['trainer'])
                     self.assertTrue(directory['trainers'][0]['courses'])
                     self.assertEqual(set(directory['drivers'][0]),
-                                     {'id', 'name', 'shift_group', 'nationality', 'usernames', 'demo_access'})
+                                     {'id', 'name', 'shift_group', 'nationality', 'usernames', 'passwords', 'demo_access'})
                     self.assertEqual(set(directory['trainers'][0]),
-                                     {'id', 'name', 'courses', 'usernames', 'demo_access'})
+                                     {'id', 'name', 'courses', 'usernames', 'passwords', 'demo_access'})
                     evidence = json.loads(self.call(host, '/api/responsible-ai', cookie=token)[2])
                     self.assertEqual(set(evidence['years']), {'2026', '2027'})
                     for year in evidence['years'].values():

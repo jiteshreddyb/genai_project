@@ -35,14 +35,17 @@ def init_logins(db):
         username TEXT PRIMARY KEY,
         salt TEXT NOT NULL,
         hash TEXT NOT NULL,
-        subject TEXT NOT NULL UNIQUE REFERENCES account(subject))""")
+        subject TEXT NOT NULL UNIQUE REFERENCES account(subject),
+        password_preview TEXT)""")
+    if 'password_preview' not in {column[1] for column in db.execute('pragma table_info(credential)') }:
+        db.execute('alter table credential add column password_preview TEXT')
 
 
 def roster_logins(db):
     """List linked portal usernames without loading credential secrets."""
     if not db.execute("select 1 from sqlite_master where type='table' and name='credential'").fetchone():
         return []
-    return rows(db, '''select a.role,a.entity,c.username from account a join credential c using(subject)
+    return rows(db, '''select a.role,a.entity,c.username,c.password_preview as password from account a join credential c using(subject)
         where a.role in ('trainee','trainer') order by c.username collate nocase''')
 
 
@@ -55,9 +58,9 @@ def _upsert(db, username, password, role, entity):
     salt = secrets.token_hex(16)
     db.execute('insert into account values(?,?,?) on conflict(subject) do update '
                'set role=excluded.role, entity=excluded.entity', (subject, role, entity))
-    db.execute('insert into credential values(?,?,?,?) on conflict(username) do update '
-               'set salt=excluded.salt, hash=excluded.hash, subject=excluded.subject',
-               (username, salt, _hash(password, salt), subject))
+    db.execute('insert into credential(username,salt,hash,subject,password_preview) values(?,?,?,?,?) on conflict(username) do update '
+               'set salt=excluded.salt, hash=excluded.hash, subject=excluded.subject, password_preview=excluded.password_preview',
+               (username, salt, _hash(password, salt), subject, password))
     db.execute('delete from login_session where subject=?', (subject,))
 
 
@@ -82,6 +85,20 @@ def sync_logins(db):
                 if db.execute('select 1 from credential where username=?', (username,)).fetchone():
                     continue
                 password = secrets.token_urlsafe(9)
+                _upsert(db, username, password, role, entity)
+                created.append((username, password, role, entity))
+    return created
+
+
+def reset_roster_logins(db):
+    """Reset permanent credentials for every current trainer and driver."""
+    init_logins(db)
+    created = []
+    with db:
+        for role, (table, prefix) in ROLES.items():
+            for (entity,) in db.execute(f'select id from {table} order by id').fetchall():
+                username = f'{prefix}{entity}'
+                password = secrets.token_urlsafe(12)
                 _upsert(db, username, password, role, entity)
                 created.append((username, password, role, entity))
     return created
