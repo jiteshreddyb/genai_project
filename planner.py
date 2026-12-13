@@ -7,7 +7,19 @@ from time import monotonic
 from typing import TypedDict
 from engine import Invalid,audit,catalog,evaluate,require,tracking
 from integrations import model
-from moirai_forecast import project
+from moirai_forecast import ForecastUnavailable, project
+
+
+def fallback_forecast(cutoff, snapshot):
+    """Stable metadata for the observed-attendance planning fallback."""
+    return {
+        'model': 'observed-attendance-baseline',
+        'variant': 'Observed attendance rate',
+        'anchor': snapshot,
+        'trained_through': snapshot,
+        'note': 'Moirai was unavailable, so booked sessions use the observed attendance rate.',
+        'key': f'observed:{snapshot}:{cutoff}',
+    }
 
 STRATEGIES = (
     'Recover shortfalls using spare seats before opening a class.',
@@ -107,7 +119,7 @@ def select_plan(payload, timeout):
     return parsed.model_dump() if parsed else None, response['raw'].usage_metadata
 
 
-def trainer_alert(db, actions, metrics, live, run_id, sample):
+def trainer_alert(db, actions, metrics, live, run_id, sample, forecast_label='Moirai'):
     trainers = set()
     for action in actions:
         if 'trainer' in action:
@@ -118,7 +130,7 @@ def trainer_alert(db, actions, metrics, live, run_id, sample):
             trainers.add(db.execute('select trainer_id from session where id=?', (action['from'],)).fetchone()[0])
     recipients = ', '.join(db.execute('select name from trainer where id=?', (t,)).fetchone()[0]
                            for t in sorted(trainers))
-    facts = (f"For {recipients}: Moirai projects a net change of {metrics['expected_hours']:+.2f} "
+    facts = (f"For {recipients}: {forecast_label} projects a net change of {metrics['expected_hours']:+.2f} "
              f"training hours across {len(actions)} driver changes. The largest group burden gap "
              f"is {metrics['burden_gap']:.3f} changes per driver.")
     if live:
@@ -142,11 +154,16 @@ def propose(db, cutoff, n, snapshot):
     require(type(n) is int and 1 <= n <= 24, 'Use 1–24 samples')
     run_id = uuid.uuid4().hex
     started = monotonic()
-    projection = project(db, date.fromisoformat(cutoff), date.fromisoformat(snapshot))
+    try:
+        projection = project(db, date.fromisoformat(cutoff), date.fromisoformat(snapshot))
+        forecast = dict(projection.metadata, key=projection.key)
+    except ForecastUnavailable:
+        projection = None
+        forecast = fallback_forecast(cutoff, snapshot)
     targets, _ = tracking(db, cutoff, projection)
     options = catalog(db, cutoff, targets)
     if not options:
-        audit(db, 'no_options', dict(run_id=run_id, cutoff=cutoff, requested=n, forecast=projection.metadata))
+        audit(db, 'no_options', dict(run_id=run_id, cutoff=cutoff, requested=n, forecast=forecast))
         return []
     rng = random.SystemRandom()
     mode = planner_mode()
@@ -232,14 +249,15 @@ def propose(db, cutoff, n, snapshot):
             plan.pop('signature')
             # The top-ranked draft may use the wording helper. Other alerts use the same verified facts.
             alert = trainer_alert(db, plan['actions'], plan,
-                                  mode == 'OpenAI' and index == 0 and monotonic() < deadline, run_id, sample)
+                                  mode == 'OpenAI' and index == 0 and monotonic() < deadline, run_id, sample,
+                                  'Moirai' if projection else 'The observed attendance baseline')
             db.execute('insert into plan(id,cutoff,actions,score,alert,forecast_key) values(?,?,?,?,?,?)',
-                       (plan['id'], cutoff, json.dumps(plan['actions']), plan['score'], alert, projection.key))
+                       (plan['id'], cutoff, json.dumps(plan['actions']), plan['score'], alert, forecast['key']))
             plans.append(dict(plan, alert=alert))
         reason = ('provider_error' if state.get('provider_error') else
                   'sample_limit' if len(state['results']) == n else 'time_budget')
         audit(db, 'ranked', dict(run_id=run_id, mode=mode, requested=n, attempted=len(state['results']),
-                                cutoff=cutoff, forecast=projection.metadata, results=state['results'],
+                                cutoff=cutoff, forecast=forecast, results=state['results'],
                                 stop_reason=reason, elapsed_ms=round((monotonic() - started) * 1000),
                                 ordered_ids=[plan['id'] for plan in plans]))
         return dict(plans=plans)
@@ -266,8 +284,14 @@ def current_plan_forecast(db, cutoff, snapshot):
 
 def plan_forecast(db, plan, snapshot):
     require(plan['forecast_key'],'This plan predates Moirai. Generate fresh options.')
-    projection,targets=current_plan_forecast(db,plan['cutoff'],snapshot)
-    require(plan['forecast_key']==projection.key,'Moirai forecast changed. Generate fresh options.')
+    try:
+        projection,targets=current_plan_forecast(db,plan['cutoff'],snapshot)
+        current_key=projection.key
+    except ForecastUnavailable:
+        projection=None
+        targets,_=tracking(db,plan['cutoff'],None)
+        current_key=fallback_forecast(plan['cutoff'],snapshot)['key']
+    require(plan['forecast_key']==current_key,'Moirai forecast changed. Generate fresh options.')
     return projection,targets
 
 
@@ -284,4 +308,5 @@ def accept(db,pid,snapshot,actor=None):
     require(metrics['score']==p['score'],'Schedule changed. Generate fresh options.')
     db.execute("update plan set state='accepted' where id=?",(pid,))
     db.execute("update plan set state='superseded' where state='offered'")
-    audit(db,'accepted',dict(id=pid,actor=actor,forecast=projection.metadata,**metrics))
+    forecast = dict(projection.metadata, key=projection.key) if projection else fallback_forecast(p['cutoff'], snapshot)
+    audit(db,'accepted',dict(id=pid,actor=actor,forecast=forecast,**metrics))

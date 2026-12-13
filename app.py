@@ -307,7 +307,8 @@ class Handler(BaseHTTPRequestHandler):
                     plans=rows(db,"""select p.* from plan p where p.cutoff=? and p.state='offered'
                         order by exists (select 1 from decision where kind='admin_override' and json_extract(detail,'$.id')=p.id) desc,
                         (p.forecast_key=?) desc, p.score desc, p.rowid desc limit 12""",
-                               (cutoff,projection.key)) if projection else [])
+                               (cutoff, projection.key if projection else f'observed:{as_of}:{cutoff}'))
+                    )
                 for plan in payload['plans']:
                     plan['changes'] = plan_reviews.describe_actions(db, json.loads(plan['actions']))
             return self.send(200,payload)

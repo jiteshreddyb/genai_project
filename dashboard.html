@@ -462,7 +462,7 @@ function renderTracking(){
    : s.forecast_error;
 }
 async function load(){let d=el('date').value;const s=await api('/api/state'+(d?'?date='+d:''));if(d!==el('date').value)return;trackingFilters(s);el('date').value=s.date;el('snapshot').textContent='Attendance snapshot '+s.snapshot;el('mode').textContent=s.mode;const t=s.targets, sum=k=>t.reduce((a,b)=>a+b[k],0);el('actual').textContent=sum('actual')+' / '+sum('hours')+' hours';el('risk').textContent=s.forecast?new Set(t.filter(x=>x.gap>0).map(x=>x.driver_id)).size+' drivers below Moirai forecast target · '+sum('gap').toFixed(1)+' projected missing hours':s.forecast_error;
-el('generate').disabled=!s.forecast||s.date<s.snapshot;
+el('generate').disabled=s.date<s.snapshot;
 const pt=(i,v)=> (8+464*(Date.parse(s.curve[i].day)-Date.parse(s.curve[0].day))/(Date.parse(s.curve.at(-1).day)-Date.parse(s.curve[0].day)))+','+(149-137*v/Math.max(sum('hours'),sum('actual'),1));el('chart').innerHTML=['target','actual'].map(k=>'<polyline class="chart-'+k+'" fill="none" stroke-width="3" '+(k==='target'?'stroke-dasharray="5 5"':'')+' points="'+s.curve.map((p,i)=>p[k]==null?'':pt(i,p[k])).join(' ')+'"/>').join('');
 el('drivers').innerHTML=table(['Driver','Course','Target h','Actual h','Booked h','Moirai forecast h','Gap h'],t.sort((a,b)=>b.gap-a.gap).map(r=>[r.name,r.title,r.hours,r.actual,r.booked,r.forecast??'—',r.gap??'—']));
 el('plannerRisk').textContent=s.date<s.snapshot?'Select the attendance snapshot or a later review date to generate plans.':el('risk').textContent+' · '+s.mode;

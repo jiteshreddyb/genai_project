@@ -234,7 +234,9 @@ class Workflow(unittest.TestCase):
             state=call('GET','/api/state')
             self.assertIsNone(state['forecast'])
             self.assertTrue(all(target['gap'] is None for target in state['targets']))
-            self.assertEqual(call('POST','/api/plan',{'date':self.day,'n':1},503)['error'],'Model unavailable')
+            fallback = call('POST','/api/plan',{'date':self.day,'n':1})
+            self.assertEqual(len(fallback), 1)
+            self.assertIn('observed attendance baseline', fallback[0]['alert'])
     def test_reproducible_simulator(self):
         p=self.path.parent/'new.sqlite';q=self.path.parent/'again.sqlite'
         with patch('reschedule.seed_fallout') as seed_fallout:
