@@ -28,6 +28,8 @@ class FakeGroq:
     """Stands in for langchain_groq.ChatGroq and records how the planner configures it."""
     created = []
 
+    payloads = []
+
     def __init__(self, fail=None, **kwargs):
         self.kwargs = kwargs
         self.fail = fail
@@ -37,9 +39,12 @@ class FakeGroq:
         self.structured = dict(method=method, strict=strict, include_raw=include_raw)
 
         def respond(messages):
-            if self.fail:
-                raise self.fail
+            failure = self.fail.pop(0) if isinstance(self.fail, list) and self.fail else (
+                self.fail if not isinstance(self.fail, list) else None)
+            if failure:
+                raise failure
             payload = json.loads(messages[-1][1])
+            FakeGroq.payloads.append(payload)
             assert payload['choices'], 'the planner must offer indexed choices'
             return dict(parsed=schema(indices=[0]),
                         raw=AIMessage(content='{"indices":[0]}',
@@ -50,6 +55,7 @@ class FakeGroq:
 class Groq(unittest.TestCase):
     def setUp(self):
         FakeGroq.created = []
+        FakeGroq.payloads = []
         temp = tempfile.TemporaryDirectory(); self.addCleanup(temp.cleanup)
         self.path = Path(temp.name) / 'scenario.sqlite'
         with sqlite3.connect(self.path) as fixture:
@@ -86,11 +92,13 @@ class Groq(unittest.TestCase):
             integrations.model({'task': 'x'})
 
     def run_planner(self, n=3, fail=None):
+        self.slept = []
         alert = {'opener': 'Training shortfall projected.', 'close': 'Please review the schedule change details.'}
         with patch.dict(os.environ, {**NO_LLM, 'GROQ_API_KEY': 'gsk-test'}), \
                 patch('langchain_groq.ChatGroq', side_effect=lambda **kw: FakeGroq(fail=fail, **kw)), \
                 patch.object(planner, 'model', return_value=alert), \
-                patch.object(planner, 'project', side_effect=ForecastUnavailable('offline')):
+                patch.object(planner, 'project', side_effect=ForecastUnavailable('offline')), \
+                patch.object(planner, 'sleep', side_effect=lambda s: self.slept.append(s)):
             return planner.propose(self.db, DAY, n, DAY)
 
     def test_planner_uses_groq_structured_output_and_is_traced(self):
@@ -99,6 +107,10 @@ class Groq(unittest.TestCase):
         groq = FakeGroq.created[0]
         self.assertEqual(groq.kwargs['model'], 'openai/gpt-oss-20b')
         self.assertEqual(groq.kwargs['max_retries'], 0)
+        self.assertEqual(groq.kwargs['reasoning_effort'], 'low')
+        # Free-tier budget: at most 16 choices, no raw action IDs in the prompt.
+        self.assertTrue(all(len(p['choices']) <= 16 for p in FakeGroq.payloads))
+        self.assertTrue(all('action' not in c for p in FakeGroq.payloads for c in p['choices']))
         self.assertEqual(groq.structured, dict(method='json_schema', strict=True, include_raw=True))
         selections = [json.loads(d) for (d,) in self.db.execute("select detail from decision where kind='model_selection'")]
         self.assertTrue(selections)
@@ -119,6 +131,19 @@ class Groq(unittest.TestCase):
         reason = json.loads(self.db.execute("select detail from decision where kind='provider_error'").fetchone()[0])['reason']
         self.assertIn('Groq request failed', reason)
         self.assertEqual(self.db.execute('select status from agent_trace').fetchone()[0], 'degraded')
+
+
+    def test_rate_limit_waits_for_retry_after_and_continues(self):
+        from groq import RateLimitError
+        response = httpx.Response(429, headers={'retry-after': '7'},
+                                  request=httpx.Request('POST', 'https://api.groq.com/openai/v1/chat/completions'))
+        plans = self.run_planner(2, fail=[RateLimitError('rate limit', response=response, body=None)])
+        self.assertTrue(plans)
+        self.assertEqual(self.slept, [7.0])
+        waited = json.loads(self.db.execute("select detail from decision where kind='rate_limited'").fetchone()[0])
+        self.assertEqual((waited['wait_s'], waited['attempt']), (7.0, 1))
+        self.assertIsNone(self.db.execute("select 1 from decision where kind='provider_error'").fetchone())
+        self.assertEqual(self.db.execute('select status from agent_trace').fetchone()[0], 'ok')
 
 
 if __name__ == '__main__':

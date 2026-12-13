@@ -74,7 +74,9 @@ GROQ_API_KEY=<your Groq key>
 GROQ_MODEL=openai/gpt-oss-20b   # optional; gpt-oss models support strict JSON-schema output on Groq
 ```
 
-Mode priority is Ollama, then Groq, then OpenAI, then the offline sampler. In Groq mode, `ChatGroq` selects plan actions with strict structured output, and the top-ranked alert and forecast messages are worded through Groq's OpenAI-compatible endpoint. Nothing is sent to OpenAI. Free-tier requests are rate-limited. A 429 stops the run, ranks the candidates that already passed, records a `provider_error` decision and marks the trace **degraded** in the Observability tab. Each Generate options run makes one model call per sample plus one alert call.
+Mode priority is Ollama, then Groq, then OpenAI, then the offline sampler. In Groq mode, `ChatGroq` selects plan actions with strict structured output, and the top-ranked alert and forecast messages are worded through Groq's OpenAI-compatible endpoint. Nothing is sent to OpenAI. Groq mode is tuned for the free tier's tokens-per-minute limit. It sends 16 choices instead of 48 as compact JSON without raw action IDs, uses `reasoning_effort="low"` for gpt-oss models, and gives the run a 150-second budget. On a 429 it waits for Groq's `retry-after` delay (logged as `rate_limited`) and tries again, up to three times. If the time budget runs out, it ranks the candidates that already passed, records a `provider_error` decision and marks the trace **degraded** in the Observability tab. Each Generate options run makes one model call per sample plus one alert call.
+
+In every LLM mode, the model's selection is repaired before validation. Repeated drivers and choices that would push the group-burden gap over 0.25 are dropped and logged as `selection_repaired`, and the hard-constraint checker still validates the rest.
 
 ## Ollama on Render
 

@@ -123,18 +123,37 @@ class Workflow(unittest.TestCase):
             self.assertEqual(api.call_args.args[-1],'PATCH')
             self.assertEqual(integrations.publish(self.db),0)
     def test_graph_repairs_a_rejected_plan_without_changing_the_schedule(self):
-        option = next(a for a in self.options if 'trainer' in a)
+        adds=[a for a in self.options if 'trainer' in a]
+        bad=adds[0]; good=next(a for a in adds if a['driver']!=bad['driver'])
+        # A duty shift over the first option makes the checker reject it; the model then repairs the plan.
+        with self.db:self.db.execute('insert into shift(driver_id,start,end) values(?,?,?)',(bad['driver'],bad['start'],bad['end']))
         before = self.db.execute('select count(*) from session').fetchone()[0]
+        def pick(payload, timeout):
+            wanted = bad if not payload['rejected_actions'] else good
+            return {'indices': [next(c['index'] for c in payload['choices'] if c['action']==wanted)]}, None
         with patch('planner.project', return_value=self.projection), \
-             patch('planner.catalog', return_value=[option]), patch.dict('os.environ', OPENAI_API_KEY='test'), \
-             patch('planner.select_plan', side_effect=[({'indices': [0, 0]}, None), ({'indices': [0]}, None)]) as selector, \
+             patch('planner.catalog', return_value=[bad, good]), patch.dict('os.environ', OPENAI_API_KEY='test', GROQ_API_KEY='', OLLAMA_BASE_URL=''), \
+             patch('planner.select_plan', side_effect=pick) as selector, \
              patch('planner.model', return_value={}), self.db:
             plans = planner.propose(self.db, self.day, 2, self.day)
         self.assertEqual(len(plans), 1)
+        self.assertEqual(plans[0]['actions'], [good])
         repair = selector.call_args.args[0]
-        self.assertEqual(repair['rejected_actions'], [option, option])
-        self.assertEqual(repair['previous_results'], ['Driver overlap'])
+        self.assertEqual(repair['rejected_actions'], [bad])
+        self.assertEqual(repair['previous_results'], ['Shift or rest conflict'])
         self.assertEqual(self.db.execute('select count(*) from session').fetchone()[0], before)
+
+    def test_model_selection_is_repaired_for_duplicates_and_burden(self):
+        adds=[a for a in self.options if 'trainer' in a]
+        first=adds[0]
+        with patch('planner.project', return_value=self.projection), \
+             patch('planner.catalog', return_value=[first]), patch.dict('os.environ', OPENAI_API_KEY='test', GROQ_API_KEY='', OLLAMA_BASE_URL=''), \
+             patch('planner.select_plan', return_value=({'indices': [0, 0]}, None)), \
+             patch('planner.model', return_value={}), self.db:
+            plans = planner.propose(self.db, self.day, 1, self.day)
+        self.assertEqual(plans[0]['actions'], [first])
+        repaired = json.loads(self.db.execute("select detail from decision where kind='selection_repaired'").fetchone()[0])
+        self.assertEqual(repaired['dropped_indices'], [0])
 
     def test_ollama_planner_takes_priority_without_openai_alert_calls(self):
         option = next(a for a in self.options if 'trainer' in a)

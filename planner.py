@@ -3,7 +3,7 @@ import os
 import random
 import uuid
 from datetime import date
-from time import monotonic
+from time import monotonic, sleep
 from typing import TypedDict
 import engine
 import observability
@@ -30,16 +30,17 @@ STRATEGIES = (
 )
 
 
-def sample_choices(options, rng):
+def sample_choices(options, rng, limit=48):
     groups = {'move': [], 'spare_seat': [], 'new_class': []}
     for action in options:
         kind = 'move' if 'from' in action else ('spare_seat' if 'slot' in action else 'new_class')
         groups[kind].append(action)
     # Give every available recovery action a place in the model's context.
-    choices = [action for group in groups.values() for action in rng.sample(group, min(12, len(group)))]
+    per_group = max(1, limit // 4)
+    choices = [action for group in groups.values() for action in rng.sample(group, min(per_group, len(group)))]
     selected = {tuple(action.items()) for action in choices}
     remaining = [action for action in options if tuple(action.items()) not in selected]
-    choices.extend(rng.sample(remaining, min(48 - len(choices), len(remaining))))
+    choices.extend(rng.sample(remaining, max(0, min(limit - len(choices), len(remaining)))))
     rng.shuffle(choices)
     return choices
 
@@ -97,6 +98,20 @@ def planner_mode():
     return 'OpenAI' if os.getenv('OPENAI_API_KEY') else 'Offline sampler'
 
 
+class RateLimited(OSError):
+    """The provider refused a request for rate limiting; `wait` is its suggested delay in seconds."""
+    def __init__(self, provider, wait):
+        super().__init__(f'{provider} rate limit (retry after {wait:.0f}s)')
+        self.wait = wait
+
+
+def retry_after(exc, default=10.0):
+    try:
+        return min(60.0, float(exc.response.headers.get('retry-after', default)))
+    except (AttributeError, TypeError, ValueError):
+        return default
+
+
 def select_plan(payload, timeout):
     from pydantic import BaseModel, StrictInt
 
@@ -106,8 +121,9 @@ def select_plan(payload, timeout):
     messages = [
         ('system', 'Select a training redistribution plan using only the indexed choices. '
                    'Return one to eight indices with distinct drivers. Prefer expected hours '
-                   'recovered and use prior validation feedback to repair rejected choices.'),
-        ('human', json.dumps(payload)),
+                   'recovered, spread changes across shift and nationality groups, and use prior '
+                   'validation feedback to repair rejected choices.'),
+        ('human', json.dumps(payload, separators=(',', ':'))),
     ]
     ollama_url = os.getenv('OLLAMA_BASE_URL')
     if ollama_url:
@@ -124,17 +140,20 @@ def select_plan(payload, timeout):
         except (RequestError, ResponseError, ConnectionError) as exc:
             raise OSError(f'Ollama request failed ({type(exc).__name__})') from exc
     elif os.getenv('GROQ_API_KEY'):
-        from groq import APIError as GroqError
+        from groq import APIError as GroqError, RateLimitError
         from langchain_groq import ChatGroq
 
-        # gpt-oss models support strict json_schema output on Groq.
-        selector = ChatGroq(model=os.getenv('GROQ_MODEL', GROQ_DEFAULT_MODEL), temperature=.4,
-                            timeout=timeout, max_retries=0).with_structured_output(
-                                Selection, method='json_schema', strict=True, include_raw=True)
+        name = os.getenv('GROQ_MODEL', GROQ_DEFAULT_MODEL)
+        # gpt-oss models support strict json_schema output on Groq; low reasoning effort keeps
+        # hidden reasoning tokens inside the free tier's tokens-per-minute budget.
+        extra = dict(reasoning_effort='low') if 'gpt-oss' in name else {}
+        selector = ChatGroq(model=name, temperature=.4, timeout=timeout, max_retries=0, **extra).with_structured_output(
+            Selection, method='json_schema', strict=True, include_raw=True)
         try:
             response = selector.invoke(messages)
+        except RateLimitError as exc:
+            raise RateLimited('Groq', retry_after(exc)) from exc
         except GroqError as exc:
-            # 429 means the free-tier rate limit was hit; the run stops and ranks what passed.
             raise OSError(f'Groq request failed ({type(exc).__name__})') from exc
     else:
         from langchain_openai import ChatOpenAI
@@ -202,17 +221,19 @@ def propose(db, cutoff, n, snapshot):
     rng = random.SystemRandom()
     mode = planner_mode()
     live = mode != 'Offline sampler'
-    call_limit = 40 if mode == 'Ollama' else 12
+    call_limit = 40 if mode == 'Ollama' else 20 if mode == 'Groq' else 12
+    # Groq's free tier allows a few calls per minute: send fewer choices and allow time to wait out 429s.
+    choice_limit = 16 if mode == 'Groq' else 48
     evidence = option_evidence(db, options, targets) if live else {}
-    deadline = monotonic() + 90
+    deadline = monotonic() + (150 if mode == 'Groq' else 90)
 
     def select(state: PlanningState):
         i = len(state['results'])
-        choices = sample_choices(options, rng)
+        choices = sample_choices(options, rng, choice_limit)
         # Keep previously rejected actions in view when possible, so the model can revise the plan.
         previous = state.get('actions', []) if state.get('rejection') else []
         if previous:
-            choices = (previous + [action for action in choices if action not in previous])[:48]
+            choices = (previous + [action for action in choices if action not in previous])[:choice_limit]
         if not live:
             by_driver = {}
             year = int(cutoff[:4])
@@ -233,16 +254,29 @@ def propose(db, cutoff, n, snapshot):
             if not by_driver:
                 by_driver = {choices[0]['driver']: choices[0]}
             return dict(actions=list(by_driver.values()), rejection=None)
-        call_started = monotonic()
-        try:
-            proposal, usage = select_plan(dict(
-                strategy=STRATEGIES[i % len(STRATEGIES)],
-                choices=[dict(index=j, **evidence[tuple(action.items())]) for j, action in enumerate(choices)],
-                previous_results=state['feedback'][-3:],
-                rejected_actions=previous,
-            ), timeout=min(call_limit, max(.1, deadline - call_started)))
-        except OSError as err:
-            return dict(actions=[], rejection=None, provider_error=str(err))
+        compact = mode == 'Groq'
+        payload = dict(
+            strategy=STRATEGIES[i % len(STRATEGIES)],
+            # The indices identify actions, so compact mode leaves the raw action IDs out of the prompt.
+            choices=[dict(index=j, **{k: v for k, v in evidence[tuple(action.items())].items()
+                                      if not (compact and k == 'action')})
+                     for j, action in enumerate(choices)],
+            previous_results=state['feedback'][-(2 if compact else 3):],
+            rejected_actions=previous,
+        )
+        for attempt in range(4):
+            call_started = monotonic()
+            try:
+                proposal, usage = select_plan(payload, timeout=min(call_limit, max(.1, deadline - call_started)))
+                break
+            except RateLimited as err:
+                # Wait out the provider's suggested delay while the run's time budget allows.
+                if attempt == 3 or monotonic() + err.wait + 5 >= deadline:
+                    return dict(actions=[], rejection=None, provider_error=str(err))
+                audit(db, 'rate_limited', dict(run_id=run_id, sample=i, mode=mode, wait_s=err.wait, attempt=attempt + 1))
+                sleep(err.wait)
+            except OSError as err:
+                return dict(actions=[], rejection=None, provider_error=str(err))
         audit(db, 'model_selection', dict(run_id=run_id, sample=i, mode=mode,
                                          strategy=STRATEGIES[i % len(STRATEGIES)], choices=choices, response=proposal,
                                          tokens=usage, elapsed_ms=round((monotonic() - call_started) * 1000)))
@@ -251,7 +285,22 @@ def propose(db, cutoff, n, snapshot):
             type(index) is not int or not 0 <= index < len(choices) for index in ids
         ):
             return dict(actions=[], rejection='Unknown option reference')
-        return dict(actions=[choices[index] for index in ids], rejection=None)
+        selected, dropped, year = [], [], int(cutoff[:4])
+        for index in ids:
+            action = choices[index]
+            drivers = [a['driver'] for a in selected]
+            # Fairness repair: keep the model's choices in order, dropping any that repeat a driver
+            # or would push the group-burden gap over the limit. The checker still validates the rest.
+            if action['driver'] in drivers or not within_burden(db, year, [*drivers, action['driver']]):
+                dropped.append(index)
+                continue
+            selected.append(action)
+        if dropped:
+            audit(db, 'selection_repaired', dict(run_id=run_id, sample=i, mode=mode, dropped_indices=dropped,
+                                                 kept=len(selected)))
+        if not selected:
+            return dict(actions=[], rejection='Selection breaks the group-burden limit')
+        return dict(actions=selected, rejection=None)
 
     def validate(state: PlanningState):
         i = len(state['results'])
