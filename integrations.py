@@ -6,9 +6,14 @@ from urllib.error import HTTPError
 from urllib.parse import quote
 from urllib.request import Request,urlopen
 
+# Some APIs sit behind Cloudflare, which rejects urllib's default "Python-urllib" user agent with 403.
+USER_AGENT = 'driver-training-optimiser/1.0 (+https://admin.f437.xyz)'
+
+
 def request(url,token,payload,method='POST'):
     data = None if payload is None else json.dumps(payload).encode()
-    req=Request(url,data=data,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
+    req=Request(url,data=data,method=method,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json',
+                                                      'User-Agent':USER_AGENT,'Accept':'application/json'})
     with urlopen(req,timeout=35) as response:
         return None if response.status == 204 else json.load(response)
 

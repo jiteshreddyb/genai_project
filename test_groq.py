@@ -146,5 +146,26 @@ class Groq(unittest.TestCase):
         self.assertEqual(self.db.execute('select status from agent_trace').fetchone()[0], 'ok')
 
 
+    def test_http_helper_sends_a_real_user_agent(self):
+        # Groq's API is behind Cloudflare, which answered the default Python-urllib agent with 403.
+        captured = {}
+
+        class Response:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, *a): return b'{"ok": true}'
+
+        def fake_urlopen(req, timeout):
+            captured.update({k.lower(): v for k, v in req.header_items()})
+            return Response()
+
+        with patch.object(integrations, 'urlopen', side_effect=fake_urlopen):
+            integrations.request('https://api.groq.com/openai/v1/chat/completions', 'gsk', {'a': 1})
+        self.assertNotIn('python-urllib', captured['user-agent'].lower())
+        self.assertTrue(captured['user-agent'].startswith('driver-training-optimiser/'))
+        self.assertEqual(captured['authorization'], 'Bearer gsk')
+
+
 if __name__ == '__main__':
     unittest.main()

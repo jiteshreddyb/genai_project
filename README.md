@@ -204,6 +204,8 @@ The Vercel preview generates a seed-42 SQLite scenario in temporary storage and 
 
 Deploy one Docker web service from this directory, with a persistent volume writable at `/data` and `/healthz` as the health check. The image exposes the deployment platform's `PORT` (10000 by default). The base database, generated scenario databases and downloaded Moirai weights are stored on the volume. Set `TRAINING_ADMIN_PASSWORD` to a strong password of at least 16 characters in the host's secret settings. The image initializes a synthetic database on first boot. It bootstraps just the administrator account, then keeps the trainer and trainee accounts that you provision on the volume. Set the Google Calendar settings and `OPENAI_API_KEY` on the service when you need live sync and LLM-assisted drafts.
 
+On Render's free plan there is no persistent disk, so `/data` is temporary. The database, admin sessions, provisioned portal accounts, planner runs and traces are recreated from seed 42 after every deploy and after each 15-minute idle spin-down, and Moirai weights are downloaded again. For a demo, run the whole flow in one session. To keep data, move the service to a paid plan and attach a disk at `/data`.
+
 | Address | Workspace |
 | --- | --- |
 | `admin.f437.xyz` | Moirai tracking, redistribution, and approval |
