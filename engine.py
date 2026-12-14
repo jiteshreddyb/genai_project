@@ -304,21 +304,33 @@ def apply_action(db,a,cutoff):
 BURDEN_LIMIT = 0.25
 
 
+# Intersection cells (shift x nationality) hold about 4 drivers, so one change is already 0.25 per driver.
+INTERSECTION_LIMIT = 0.5
+SINGLE_AXES = ('shift_group', 'nationality')
+
+
 def group_burden(db, year, affected=()):
     drivers = rows(db, """select d.id,d.shift_group,d.nationality,count(b.plan_id) accepted
         from driver d left join burden b on b.driver_id=d.id and b.year=? group by d.id""", (year,))
-    groups = {'shift_group': defaultdict(list), 'nationality': defaultdict(list)}
+    groups = {'shift_group': defaultdict(list), 'nationality': defaultdict(list), 'shift_nationality': defaultdict(list)}
     for driver in drivers:
         count = driver['accepted'] + int(driver['id'] in affected)
         for field, distribution in groups.items():
-            distribution[driver[field]].append(count)
+            key = f"{driver['shift_group']} · {driver['nationality']}" if field == 'shift_nationality' else driver[field]
+            distribution[key].append(count)
     summaries = {}
     for field, distribution in groups.items():
         items = [dict(group=name, drivers=len(counts), changes=sum(counts), rate=sum(counts)/len(counts))
                  for name, counts in sorted(distribution.items())]
         rates = [item['rate'] for item in items] or [0]
         summaries[field] = dict(groups=items, gap=max(rates)-min(rates))
-    return dict(summaries, gap=max(summary['gap'] for summary in summaries.values()), limit=BURDEN_LIMIT)
+    # `gap` stays the larger single-axis gap; the intersection gap has its own limit.
+    return dict(summaries, gap=max(summaries[f]['gap'] for f in SINGLE_AXES), limit=BURDEN_LIMIT,
+                intersection_gap=summaries['shift_nationality']['gap'], intersection_limit=INTERSECTION_LIMIT)
+
+
+def burden_ok(burden):
+    return burden['gap'] <= BURDEN_LIMIT + 1e-9 and burden['intersection_gap'] <= INTERSECTION_LIMIT + 1e-9
 
 
 def evaluate(db,actions,cutoff,targets,commit_id=None, *, projection=None):
@@ -343,11 +355,14 @@ def evaluate(db,actions,cutoff,targets,commit_id=None, *, projection=None):
             old_day,old_hours=db.execute('select date(start),(unixepoch(end)-unixepoch(start))/3600.0 from session where id=?',(a['from'],)).fetchone()
             recovered -= old_hours * projection.rate_on(old_day)
         gain+=min(t['gap'],recovered)
-    disparity=group_burden(db,int(cutoff[:4]),seen)['gap']
+    burden=group_burden(db,int(cutoff[:4]),seen)
+    disparity=burden['gap']
     require(disparity<=BURDEN_LIMIT+1e-9,f'Group burden disparity above {BURDEN_LIMIT:g} changes per driver')
+    require(burden['intersection_gap']<=INTERSECTION_LIMIT+1e-9,
+            f'Intersectional burden disparity above {INTERSECTION_LIMIT:g} changes per driver')
     added=db.execute('select count(*) from session').fetchone()[0]-before
     score=round(gain+.3*moves-.15*added-disparity,3)
     if commit_id:
         db.executemany('insert into burden values(?,?,?)',[(d,int(cutoff[:4]),commit_id) for d in seen])
         db.executemany('insert into calendar_queue(session_id) values(?) on conflict(session_id) do update set revision=revision+1',[(s,) for s in touched])
-    return dict(score=score,expected_hours=round(gain,2),moves=moves,new_sessions=added,burden_gap=round(disparity,3))
+    return dict(score=score,expected_hours=round(gain,2),moves=moves,new_sessions=added,burden_gap=round(disparity,3),intersection_gap=round(burden['intersection_gap'],3))

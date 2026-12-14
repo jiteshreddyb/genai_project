@@ -63,12 +63,16 @@ The harness samples stochastic multi-action plans of two to six changes from eac
 
 | | Plans | Mean max-group gap | Worst gap |
 | --- | --- | --- | --- |
-| Without burden rule | 1,296 | 0.304 | 1.00 |
-| With burden rule (limit 0.25) | 706 | 0.194 | 0.25 |
+| Without burden rules | 1,296 | 0.304 | 1.00 |
+| With burden rules (single-axis limit 0.25, cell limit 0.5) | 699 | 0.193 | 0.25 |
 
-The rule rejected 590 plans (45.5%) that concentrated changes on one group. All plans that passed stayed within the 0.25 changes-per-driver limit. Per-scenario figures are in `responsible_ai_evaluation.json`.
+The rules rejected 597 plans (46.1%) that concentrated changes on one group. All plans that passed stayed within the 0.25 changes-per-driver limit. Per-scenario figures are in `responsible_ai_evaluation.json`.
 
-This metric tests how schedule-change burden is distributed. The evaluation does not measure fairness of completion outcomes, repeat burden on a single person, or fairness across intersecting shift and nationality groups.
+### Intersectional check
+
+Each driver also belongs to one of ten shift × nationality cells of about four drivers. One change in a cell is already 0.25 per driver, so the cell gap has its own limit of 0.5 (`INTERSECTION_LIMIT`). In the ablation above, 7 of the 597 rejected plans passed both single-axis checks and were stopped only by the cell limit (6 in seed 101, 1 in seed 202, none in the other three scenarios). The cell check rarely binds because the nationality limit usually trips first. It matters when other nationalities already carry changes. A unit test builds that case: every single-axis gap is within 0.25, one cell has a gap of 0.75, and the plan is rejected.
+
+This metric tests how schedule-change burden is distributed. The evaluation does not measure fairness of completion outcomes, repeat burden on a single person, or fairness across groups other than shift, nationality and their intersection.
 
 ## Auditability and human approval
 

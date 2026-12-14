@@ -238,7 +238,7 @@ details.fold[open] > summary { margin-bottom: 12px; }
   </section>
   <section class="card">
     <h2>Fairness of schedule changes</h2>
-    <p>For each year, the checker divides accepted reallocations by the number of drivers in each group. It compares the highest and lowest group rates within shift and within nationality and uses the larger gap. Candidate validation includes the proposed changes.</p>
+    <p>For each year, the checker divides accepted reallocations by the number of drivers in each group. It compares the highest and lowest group rates within shift and within nationality and uses the larger gap. It also checks each shift × nationality cell, which holds about four drivers, against a separate limit of 0.5. Candidate validation includes the proposed changes.</p>
     <label>Calendar year <select id="burdenYear"></select></label>
     <p id="burdenStatus" role="status"></p>
     <div class="table-scroll" id="burdenGroups"></div>
@@ -246,9 +246,10 @@ details.fold[open] > summary { margin-bottom: 12px; }
       <ul>
         <li>Concentrating changes among drivers of one nationality triggered a rejection.</li>
         <li>A sixth night-shift reallocation was rejected because it would raise the shift gap from 0.25 to 0.30.</li>
+        <li>Three changes concentrated in one shift × nationality cell, with every single-axis gap within 0.25, were flagged by the intersection check (cell gap 0.75 against a limit of 0.5).</li>
         <li>A move to an eligible lower-occupancy session passed trial validation.</li>
       </ul>
-      <p>The evaluation covers group-level schedule changes. Training outcomes, repeated changes for an individual, and intersections of shift and nationality were outside its scope.</p>
+      <p>The evaluation covers group-level schedule changes. Training outcomes, and repeated changes for an individual were outside its scope. Shift × nationality cells are checked against a separate limit.</p>
     </details>
   </section>
   <section class="card">
@@ -369,11 +370,12 @@ function renderBurden() {
  const year=el('burdenYear').value;
  const entry=responsibleData.years[year];
  if(!entry){el('burdenStatus').textContent='No calendar years available.';return;}
+ const sums=Object.fromEntries(Object.entries(entry).filter(([,v])=>v&&v.groups));
  el('burdenStatus').textContent=year+' · Maximum gap '+showRate(entry.gap)+' · Limit '+showRate(entry.limit)+
-  ' changes per driver · Shift gap '+showRate(entry.summaries.shift_group.gap)+
-  ' · Nationality gap '+showRate(entry.summaries.nationality.gap);
- const groups=Object.entries(entry.summaries).flatMap(([field, summary])=>summary.groups.map(row=>[
-  field==='shift_group'?'Shift':'Nationality',row.group,row.drivers,row.changes,showRate(row.rate)]));
+  ' changes per driver · Shift gap '+showRate(sums.shift_group.gap)+
+  ' · Nationality gap '+showRate(sums.nationality.gap)+' · Shift × nationality gap '+showRate(sums.shift_nationality.gap)+' (limit '+showRate(entry.intersection_limit)+')';
+ const groups=Object.entries(sums).flatMap(([field, summary])=>summary.groups.map(row=>[
+  {shift_group:'Shift',nationality:'Nationality',shift_nationality:'Shift × nationality'}[field],row.group,row.drivers,row.changes,showRate(row.rate)]));
  el('burdenGroups').innerHTML=table(['Dimension','Group','Drivers','Accepted changes','Changes per driver'],groups);
 }
 async function loadResponsibleAI() {

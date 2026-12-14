@@ -102,6 +102,20 @@ class Workflow(unittest.TestCase):
             self.assertEqual(actors,{'auto_apply:admin'})
             with self.assertRaises(engine.Invalid):plan_reviews.auto_apply(self.db,self.day,6,self.day,'admin',audience='everyone')
             with self.assertRaises(engine.Invalid):plan_reviews.auto_apply(self.db,self.day,6,self.day,'admin',pid='nope')
+    def test_intersection_burden_catches_what_single_axes_miss(self):
+        db=sqlite3.connect(':memory:');db.row_factory=sqlite3.Row
+        db.executescript('create table driver(id,name,shift_group,nationality);create table burden(driver_id,year,plan_id)')
+        # 40 drivers: shift by parity and nationality by i%5 give ten cells of four drivers.
+        db.executemany('insert into driver values(?,?,?,?)',[(i,f'D{i}',('day','night')[i%2],f'N{i%5}') for i in range(1,41)])
+        # Nationality N0 takes 3 changes, all on night drivers; each other nationality takes 1 on a day driver.
+        db.executemany('insert into burden values(?,2026,?)',[(d,f'p{d}') for d in (5,15,25,6,2,8,4)])
+        b=engine.group_burden(db,2026)
+        self.assertAlmostEqual(b['gap'],.25)
+        self.assertAlmostEqual(b['intersection_gap'],.75)
+        self.assertFalse(engine.burden_ok(b))
+        self.assertEqual(len(b['shift_nationality']['groups']),10)
+        db.execute('delete from burden where driver_id in (15,25)')
+        self.assertTrue(engine.burden_ok(engine.group_burden(db,2026)))
     def test_redistribute_to_underfilled_slot(self):
         target=next(t for t in self.targets if t['gap']>0 and self.db.execute(
             "select 1 from attendance a join session s on s.id=a.session_id where driver_id=? and course_id=? and s.start>=? and s.start<'2027' and status='booked'",

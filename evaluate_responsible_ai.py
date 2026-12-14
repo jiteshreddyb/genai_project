@@ -134,8 +134,8 @@ def catch_rate(db, targets, options, rng, per_category):
 
 def fairness(db, targets, options, rng, n_plans):
     """Sample stochastic multi-action plans; compare burden gaps with and without the burden rule."""
-    gaps_all, gaps_kept, concentrated = [], [], 0
-    original = engine.BURDEN_LIMIT
+    gaps_all, gaps_kept, concentrated, cells, cell_only = [], [], 0, [], 0
+    original, original_cell = engine.BURDEN_LIMIT, engine.INTERSECTION_LIMIT
     by_driver = defaultdict(list)
     for a in options: by_driver[a['driver']].append(a)
     drivers = list(by_driver)
@@ -151,7 +151,7 @@ def fairness(db, targets, options, rng, n_plans):
             pool = drivers
         chosen = rng.sample(pool, min(k, len(pool)))
         plan = [rng.choice(by_driver[d]) for d in chosen]
-        engine.BURDEN_LIMIT = 99
+        engine.BURDEN_LIMIT = engine.INTERSECTION_LIMIT = 99
         try:
             db.execute('savepoint f')
             try:
@@ -161,14 +161,17 @@ def fairness(db, targets, options, rng, n_plans):
             finally:
                 db.execute('rollback to f'); db.execute('release f')
         finally:
-            engine.BURDEN_LIMIT = original
+            engine.BURDEN_LIMIT, engine.INTERSECTION_LIMIT = original, original_cell
         gaps_all.append(m['burden_gap'])
-        if m['burden_gap'] <= original + 1e-9: gaps_kept.append(m['burden_gap'])
+        cells.append(m['intersection_gap'])
+        if m['burden_gap'] <= original + 1e-9 and m['intersection_gap'] <= original_cell + 1e-9: gaps_kept.append(m['burden_gap'])
         else: concentrated += 1
+        if m['burden_gap'] <= original + 1e-9 and m['intersection_gap'] > original_cell + 1e-9: cell_only += 1
     def summary(g):
         return dict(n=len(g), mean_gap=round(sum(g) / len(g), 3) if g else None, max_gap=max(g) if g else None)
     return dict(limit=original, without_rule=summary(gaps_all), with_rule=summary(gaps_kept),
-                rejected_for_concentration=concentrated)
+                rejected_for_concentration=concentrated, rejected_by_intersection_only=cell_only,
+                intersection_limit=original_cell, max_intersection_gap_without_rule=max(cells) if cells else None)
 
 
 def scenario(seed, workdir):

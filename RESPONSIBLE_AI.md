@@ -32,6 +32,9 @@ privacy assessment, consultation with the people affected and a review of the fa
 - **What is measured:** the gap between the highest and lowest number of accepted plan changes per
   roster member across shift groups and nationality groups, tracked separately for each year. A plan
   is penalised in its score for a larger gap, and the limit is configurable (0.25 in `engine.py`).
+- **Intersections:** the same gap is also computed for each shift × nationality cell (ten cells of about
+  four drivers). Cells are small, so one change is already 0.25 per driver; their separate limit is 0.5
+  (`INTERSECTION_LIMIT` in `engine.py`). A plan that breaches either limit is rejected.
 - **What it is not:** this measures how the burden of rescheduling is spread. It does not measure
   equality of outcomes such as hours completed, and the weights are design choices, not established
   standards.

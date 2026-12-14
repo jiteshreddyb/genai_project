@@ -62,7 +62,7 @@ def trainer_clash(action, chosen):
 
 def within_burden(db, year, drivers):
     """True when giving each of `drivers` one more change keeps the group-burden gap within the limit."""
-    return engine.group_burden(db, year, set(drivers))['gap'] <= engine.BURDEN_LIMIT + 1e-9
+    return engine.burden_ok(engine.group_burden(db, year, set(drivers)))
 
 
 def burden_feasible(db, options, cutoff):
