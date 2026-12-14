@@ -160,6 +160,8 @@ details.fold[open] > summary { margin-bottom: 12px; }
 <section class="card"><h2>Annual progress</h2><div id="actual" class="stat"></div><p id="risk"></p><svg id="chart" viewBox="0 0 480 160" role="img" aria-label="Cumulative actual and annual target hours"></svg><small>January → December · Blue = actual · Dashed slate = target pace</small></section>
 <section class="card"><h2>Driver progress</h2><div class="scroll table-scroll" id="drivers"></div></section>
 </div><div id="redisPanel" hidden><section class="card"><h2>Redistribution planner</h2><p id="plannerRisk" role="status"></p><p>Generate plans for forecast shortfalls, then offer a draft to the affected drivers and trainers. Once everyone approves, apply the plan to update bookings and queue Google Calendar changes.</p><label>Samples <input id="n" type="number" value="6" min="1" max="24" style="width:68px"></label><button id="generate" disabled>Generate options</button><p id="queue"></p><button id="sync" class="outline-button">Sync approved changes to Google</button></section>
+<section class="card"><h2>Simulate</h2><p>Runs the whole flow automatically for the review date: generate options, send the best plan for review, approve it as every affected driver and trainer, apply it and optionally sync to Google Calendar. Each round repeats on the updated schedule. Approvals are recorded in the Agent Log as simulated.</p>
+<label>Rounds <input id="simRounds" type="number" value="3" min="1" max="5" style="width:68px"></label> <label><input id="simSync" type="checkbox" checked> Sync to Google if configured</label> <button id="simulate" disabled>Simulate end to end</button><div id="simResult" role="status"></div></section>
 <section class="card"><h2>Ranked drafts</h2><div id="plans"></div></section>
 <section class="card"><h2>Participant review</h2><button id="refreshReviews" type="button" class="outline-button">Refresh responses</button><div id="reviews"></div></section>
 <section class="card"><h2>Latest sampling run</h2><div id="validation" class="table-scroll"></div></section></div><div id="trackingPanel" hidden>
@@ -674,7 +676,7 @@ function drawMonths(s,rows,forecastMode,observed){
  });
 }
 async function load(){let d=el('date').value;const s=await api('/api/state'+(d?'?date='+d:''));if(d!==el('date').value)return;trackingFilters(s);el('date').value=s.date;el('snapshot').textContent='Attendance snapshot '+s.snapshot;el('mode').textContent=s.mode;const t=s.targets, sum=k=>t.reduce((a,b)=>a+b[k],0);el('actual').textContent=sum('actual')+' / '+sum('hours')+' hours';el('risk').textContent=s.forecast?new Set(t.filter(x=>x.gap>0).map(x=>x.driver_id)).size+' drivers below Moirai forecast target · '+sum('gap').toFixed(1)+' projected missing hours':s.forecast_error;
-el('generate').disabled=s.date<s.snapshot;
+el('generate').disabled=s.date<s.snapshot;el('simulate').disabled=s.date<s.snapshot;
 const pt=(i,v)=> (8+464*(Date.parse(s.curve[i].day)-Date.parse(s.curve[0].day))/(Date.parse(s.curve.at(-1).day)-Date.parse(s.curve[0].day)))+','+(149-137*v/Math.max(sum('hours'),sum('actual'),1));el('chart').innerHTML=['target','actual'].map(k=>'<polyline class="chart-'+k+'" fill="none" stroke-width="3" '+(k==='target'?'stroke-dasharray="5 5"':'')+' points="'+s.curve.map((p,i)=>p[k]==null?'':pt(i,p[k])).join(' ')+'"/>').join('');
 el('drivers').innerHTML=table(['Driver','Course','Target h','Actual h','Booked h','Moirai forecast h','Gap h'],t.sort((a,b)=>b.gap-a.gap).map(r=>[r.name,r.title,r.hours,r.actual,r.booked,r.forecast??'—',r.gap??'—']));
 el('plannerRisk').textContent=s.date<s.snapshot?'Select the attendance snapshot or a later review date to generate plans.':el('risk').textContent+' · '+s.mode;
@@ -986,6 +988,20 @@ async function handlePlanAction(event) {
 }
 for(const id of ['plans','reviews'])el(id).onclick=event=>run(()=>handlePlanAction(event));
 el('generate').onclick=()=>run(async()=>{el('generate').disabled=true;message('Sampling and validating schedules…');try{const p=await api('/api/plan',{date:el('date').value,n:Number(el('n').value)});await load();message(p.length+' valid options from this run.')}finally{el('generate').disabled=false}});
+el('simulate').onclick=()=>run(async()=>{
+ el('simulate').disabled=true;el('simResult').textContent='';message('Simulating: sampling, reviewing, approving and applying…');
+ try{
+  const r=await api('/api/simulate',{date:el('date').value,n:Number(el('n').value),rounds:Number(el('simRounds').value),sync:el('simSync').checked});
+  await Promise.all([load(),loadReviews(),loadCalendar()]);
+  const box=el('simResult');box.replaceChildren();
+  const line=t=>{const p=document.createElement('p');p.textContent=t;box.append(p)};
+  line('Shortfall before: '+r.before.hours+' h across '+r.before.targets+' targets. After: '+r.after.hours+' h across '+r.after.targets+' targets.');
+  r.rounds.forEach((x,i)=>line('Round '+(i+1)+': '+x.changes+' changes ('+x.moves+' moves, '+x.new_sessions+' new classes), '+x.expected_hours+' h recovered, score '+x.score+', burden gap '+x.burden_gap+', '+x.reviewers+' approvals. '+x.alert));
+  line(r.stopped==='no_valid_plan'?'Stopped: no further valid plan was found.':r.stopped==='time_budget'?'Stopped after '+r.rounds.length+' round(s) to stay within the request time limit. Run it again to continue.':'Completed '+r.rounds.length+' round(s).');
+  if(r.sync)line(r.sync.status==='synced'?r.sync.events+' calendar events synced.':'Calendar sync skipped: '+r.sync.reason);
+  message('Simulation complete.');
+ }finally{el('simulate').disabled=false}
+});
 el('sync').onclick=()=>run(async()=>{const r=await api('/api/sync',{});await load();message(r.synced+' events synced.')});
 el('date').onchange=()=>{el('generate').disabled=true;el('plans').replaceChildren();clearMoirai();run(load)};switchTab();run(load);run(showGeneratedCalendar);
 renderAccess();

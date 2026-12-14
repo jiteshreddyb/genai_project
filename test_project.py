@@ -68,6 +68,23 @@ class Workflow(unittest.TestCase):
         nation=next(t['nationality'] for t in self.targets if t['driver_id']==a['driver'])
         group=list({v['driver']:v for v in self.options if 'trainer' in v and v['course']==a['course'] and v['driver']!=a['driver'] and any(t['driver_id']==v['driver'] and t['nationality']==nation for t in self.targets)}.values())
         with self.assertRaisesRegex(engine.Invalid,'burden'):self.trial(group[:3])
+    def test_simulate_runs_review_to_apply_and_audits(self):
+        env=dict(OPENAI_API_KEY='',GROQ_API_KEY='',OLLAMA_BASE_URL='')
+        with patch('planner.project',return_value=self.projection),patch.dict('os.environ',env),self.db:
+            result=plan_reviews.simulate(self.db,self.day,6,2,self.day,'admin')
+        self.assertTrue(result['rounds'])
+        self.assertLessEqual(result['after']['hours'],result['before']['hours'])
+        first=result['rounds'][0]
+        state=self.db.execute('select state from plan where id=?',(first['id'],)).fetchone()[0]
+        self.assertEqual(state,'accepted')
+        self.assertEqual(self.db.execute("select count(*) from plan_review where plan_id=? and response='approved'",(first['id'],)).fetchone()[0],first['reviewers'])
+        actors={json.loads(r[0]).get('actor') for r in self.db.execute("select detail from decision where kind in ('accepted','participant_response','plan_sent_for_review')")}
+        self.assertEqual(actors,{'simulation:admin'})
+        self.assertTrue(self.db.execute('select 1 from calendar_queue where revision>synced').fetchone())
+        with self.assertRaises(engine.Invalid):plan_reviews.simulate(self.db,self.day,6,9,self.day,'admin')
+        with patch('planner.project',return_value=self.projection),patch.dict('os.environ',env),self.db:
+            slow=plan_reviews.simulate(self.db,self.day,6,3,self.day,'admin',start_limit=-1)
+        self.assertEqual((len(slow['rounds']),slow['stopped']),(1,'time_budget'))
     def test_redistribute_to_underfilled_slot(self):
         target=next(t for t in self.targets if t['gap']>0 and self.db.execute(
             "select 1 from attendance a join session s on s.id=a.session_id where driver_id=? and course_id=? and s.start>=? and s.start<'2027' and status='booked'",
