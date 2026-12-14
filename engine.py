@@ -27,6 +27,9 @@ def init(db):
         driver_id INTEGER REFERENCES driver, calendar_id TEXT, session_id INTEGER REFERENCES session,
         event_id TEXT NOT NULL, published INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(driver_id,calendar_id,session_id));
+    CREATE TABLE IF NOT EXISTS sandbox_event(
+        id TEXT PRIMARY KEY, session_id INTEGER NOT NULL, summary TEXT NOT NULL, description TEXT NOT NULL,
+        start TEXT NOT NULL, end TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
     CREATE TABLE IF NOT EXISTS setting(key TEXT PRIMARY KEY,value TEXT);
     CREATE TABLE IF NOT EXISTS message(
         id INTEGER PRIMARY KEY,

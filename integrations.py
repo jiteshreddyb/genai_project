@@ -41,11 +41,18 @@ def model(prompt):
         'messages':[{'role':'system','content':'You plan synthetic driver training. Return only the requested JSON. Use only supplied evidence.'},{'role':'user','content':json.dumps(prompt)}]})
     return json.loads(response['choices'][0]['message']['content'])
 
-def publish(db):
+def calendar_target():
+    """'Google' when a dedicated sandbox calendar is configured, otherwise the built-in local sandbox calendar."""
     token=os.getenv('GOOGLE_ACCESS_TOKEN')
     cal=os.getenv('GOOGLE_SANDBOX_CALENDAR_ID')
-    if not token or not cal or cal=='primary':raise ValueError('Set a Google access token and dedicated sandbox calendar ID.')
-    url='https://www.googleapis.com/calendar/v3/calendars/'+quote(cal,safe='')+'/events'
+    return 'Google' if token and cal and cal!='primary' else 'Local sandbox'
+
+
+def publish(db):
+    google=calendar_target()=='Google'
+    if google:
+        token=os.environ['GOOGLE_ACCESS_TOKEN']
+        url='https://www.googleapis.com/calendar/v3/calendars/'+quote(os.environ['GOOGLE_SANDBOX_CALENDAR_ID'],safe='')+'/events'
     namespace=db.execute("select value from setting where key='namespace'").fetchone()[0]
     count=0
     for q in db.execute('select * from calendar_queue where revision>synced order by session_id').fetchall():
@@ -55,10 +62,17 @@ def publish(db):
         event=dict(summary=r['title']+' — '+r['name'],description='Synthetic roster: '+', '.join(names),
             start=dict(dateTime=r['start'].replace(' ','T')+'+04:00'),end=dict(dateTime=r['end'].replace(' ','T')+'+04:00'))
         eid=hashlib.sha256(f'{namespace}/{sid}'.encode()).hexdigest()
-        try:request(url,token,dict(event,id=eid))
-        except HTTPError as err:
-            if err.code!=409:raise
-            request(url+'/'+eid,token,event,'PATCH')
+        if google:
+            try:request(url,token,dict(event,id=eid))
+            except HTTPError as err:
+                if err.code!=409:raise
+                request(url+'/'+eid,token,event,'PATCH')
+        else:
+            # Local sandbox: same event payload and stable id as the Google call, upserted so a re-sync replaces it.
+            db.execute('''insert into sandbox_event(id,session_id,summary,description,start,end) values(?,?,?,?,?,?)
+                on conflict(id) do update set summary=excluded.summary,description=excluded.description,
+                start=excluded.start,end=excluded.end,updated_at=CURRENT_TIMESTAMP''',
+                (eid,sid,event['summary'],event['description'],event['start']['dateTime'],event['end']['dateTime']))
         db.execute('update calendar_queue set synced=? where session_id=?',(q['revision'],sid))
         from engine import audit
         audit(db,'calendar_synced',dict(session=sid,revision=q['revision']))

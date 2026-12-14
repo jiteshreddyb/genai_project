@@ -116,6 +116,23 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(b['shift_nationality']['groups']),10)
         db.execute('delete from burden where driver_id in (15,25)')
         self.assertTrue(engine.burden_ok(engine.group_burden(db,2026)))
+    def test_local_sandbox_calendar_when_google_is_not_configured(self):
+        env=dict(GOOGLE_ACCESS_TOKEN='',GOOGLE_SANDBOX_CALENDAR_ID='',OPENAI_API_KEY='',GROQ_API_KEY='',OLLAMA_BASE_URL='')
+        with patch('planner.project',return_value=self.projection),patch.dict('os.environ',env),self.db:
+            self.assertEqual(integrations.calendar_target(),'Local sandbox')
+            plan_reviews.auto_apply(self.db,self.day,6,self.day,'admin')
+            queued=self.db.execute('select count(*) from calendar_queue where revision>synced').fetchone()[0]
+            with patch('integrations.request') as api:
+                self.assertEqual(integrations.publish(self.db),queued)
+            api.assert_not_called()
+            events=self.db.execute('select * from sandbox_event').fetchall()
+            self.assertEqual(len(events),queued)
+            self.assertTrue(all(e['start'].endswith('+04:00') and e['description'].startswith('Synthetic roster') for e in events))
+            self.assertEqual(integrations.publish(self.db),0)
+            # A later revision of the same session replaces its event instead of duplicating it.
+            sid=events[0]['session_id'];self.db.execute('update calendar_queue set revision=revision+1 where session_id=?',(sid,))
+            self.assertEqual(integrations.publish(self.db),1)
+            self.assertEqual(self.db.execute('select count(*) from sandbox_event').fetchone()[0],queued)
     def test_redistribute_to_underfilled_slot(self):
         target=next(t for t in self.targets if t['gap']>0 and self.db.execute(
             "select 1 from attendance a join session s on s.id=a.session_id where driver_id=? and course_id=? and s.start>=? and s.start<'2027' and status='booked'",

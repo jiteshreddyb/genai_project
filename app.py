@@ -19,7 +19,7 @@ from engine import group_burden
 import plan_reviews
 import observability
 import scenarios
-from integrations import publish, publish_trainee, trainee_calendar
+from integrations import calendar_target, publish, publish_trainee, trainee_calendar
 from moirai_forecast import ForecastUnavailable, compare, project
 
 ROOT=Path(__file__).resolve().parent
@@ -251,6 +251,10 @@ class Handler(BaseHTTPRequestHandler):
         path, scenario, as_of = self.data_context()
         db=connect(path)
         try:
+            if url.path=='/api/sandbox-events':
+                with db:
+                    db.execute('begin')
+                    return self.send(200, dict(target=calendar_target(), events=rows(db,'select * from sandbox_event order by start,id limit 200')))
             if url.path=='/api/login-directory':
                 with db:
                     db.execute('begin')
@@ -517,9 +521,9 @@ class Handler(BaseHTTPRequestHandler):
                 if cutoff<as_of:raise ValueError('Choose the snapshot date or later to simulate.')
                 result=plan_reviews.simulate(db,cutoff,body.get('n',6),body.get('rounds',3),as_of,user.get('subject'))
                 if body.get('sync'):
-                    try:result['sync']=dict(status='synced',events=publish(db))
+                    try:result['sync']=dict(status='synced',events=publish(db),target=calendar_target())
                     except (ValueError,OSError) as err:result['sync']=dict(status='skipped',reason=str(err))
-            elif self.path=='/api/sync':result={'synced':publish(db)}
+            elif self.path=='/api/sync':result={'synced':publish(db),'target':calendar_target()}
             else:raise ValueError('Unknown route')
             db.commit()
             if notice:
