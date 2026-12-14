@@ -155,6 +155,17 @@ class Workflow(unittest.TestCase):
         repaired = json.loads(self.db.execute("select detail from decision where kind='selection_repaired'").fetchone()[0])
         self.assertEqual(repaired['dropped_indices'], [0])
 
+    def test_model_selection_drops_trainer_double_booking(self):
+        adds=[a for a in self.options if 'trainer' in a]
+        first=adds[0]
+        clash=next((dict(a, trainer=first['trainer'], start=first['start'], end=first['end'])
+                    for a in adds if a['driver']!=first['driver'] and a['course']!=first['course']), None)
+        self.assertTrue(planner.trainer_clash(clash, [first]) if clash else True)
+        shared=next(a for a in adds if a['driver']!=first['driver'])
+        shared=dict(shared, trainer=first['trainer'], course=first['course'], start=first['start'], end=first['end'])
+        self.assertFalse(planner.trainer_clash(shared, [first]))  # same class is shared, not a clash
+        self.assertFalse(planner.trainer_clash({'driver': 1, 'slot': 5}, [first]))
+
     def test_ollama_planner_takes_priority_without_openai_alert_calls(self):
         option = next(a for a in self.options if 'trainer' in a)
         with patch.dict('os.environ', OLLAMA_BASE_URL='http://ollama:11434', OPENAI_API_KEY='test'), \

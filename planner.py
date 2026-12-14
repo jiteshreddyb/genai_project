@@ -45,6 +45,21 @@ def sample_choices(options, rng, limit=48):
     return choices
 
 
+def trainer_clash(action, chosen):
+    """True when `action` adds a class that overlaps a different new class for the same trainer in `chosen`.
+    Identical new classes (same trainer, course and times) are shared, so they do not clash."""
+    if 'trainer' not in action:
+        return False
+    key = (action['trainer'], action['course'], action['start'], action['end'])
+    for other in chosen:
+        if 'trainer' not in other:
+            continue
+        o = (other['trainer'], other['course'], other['start'], other['end'])
+        if o[0] == key[0] and o != key and o[2] < key[3] and key[2] < o[3]:
+            return True
+    return False
+
+
 def within_burden(db, year, drivers):
     """True when giving each of `drivers` one more change keeps the group-burden gap within the limit."""
     return engine.group_burden(db, year, set(drivers))['gap'] <= engine.BURDEN_LIMIT + 1e-9
@@ -237,17 +252,12 @@ def propose(db, cutoff, n, snapshot):
         if not live:
             by_driver = {}
             year = int(cutoff[:4])
-            classes = []  # new classes already in this plan: (trainer, course, start, end)
             for action in choices:
                 d = action['driver']
                 if d in by_driver or not within_burden(db, year, [*by_driver, d]):
                     continue
-                if 'trainer' in action:
-                    new = (action['trainer'], action['course'], action['start'], action['end'])
-                    # One trainer cannot teach two different classes at overlapping times.
-                    if any(c[0] == new[0] and c != new and c[2] < new[3] and new[2] < c[3] for c in classes):
-                        continue
-                    classes.append(new)
+                if trainer_clash(action, list(by_driver.values())):
+                    continue
                 by_driver[d] = action
                 if len(by_driver) == 3:
                     break
@@ -289,9 +299,11 @@ def propose(db, cutoff, n, snapshot):
         for index in ids:
             action = choices[index]
             drivers = [a['driver'] for a in selected]
-            # Fairness repair: keep the model's choices in order, dropping any that repeat a driver
-            # or would push the group-burden gap over the limit. The checker still validates the rest.
-            if action['driver'] in drivers or not within_burden(db, year, [*drivers, action['driver']]):
+            # Repair: keep the model's choices in order, dropping any that repeat a driver, would push
+            # the group-burden gap over the limit, or would double-book a trainer with two different
+            # new classes at overlapping times. The checker still validates everything that remains.
+            if action['driver'] in drivers or not within_burden(db, year, [*drivers, action['driver']]) \
+                    or trainer_clash(action, selected):
                 dropped.append(index)
                 continue
             selected.append(action)

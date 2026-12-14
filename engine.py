@@ -1,4 +1,5 @@
 """Tracking, reference resolution, transaction-safe plan validation and audit."""
+import math
 from collections import defaultdict
 from datetime import date, timedelta
 import json
@@ -122,6 +123,32 @@ def calendar_series(db, snapshot):
                                booked=observed.get('booked', 0)))
     return series
 
+SESSION_HOURS = 2.0
+AT_RISK_HOURS = SESSION_HOURS  # short by up to one 2-hour session is "at risk"; more is "off track"
+
+
+def progress_status(row):
+    """Plain-language status for one driver-course target.
+
+    Uses the forecast gap when a forecast exists, otherwise the hours not covered by completed plus
+    booked sessions. Sessions to book divides the gap by the expected attendance rate, because an
+    extra 2-hour booking only yields 2 x rate expected hours."""
+    target, done = row['hours'], row['actual']
+    gap = row['gap'] if row['gap'] is not None else max(0.0, target - done - row['booked'])
+    if done >= target:
+        status = 'complete'
+    elif gap <= 0:
+        status = 'on_track'
+    elif gap <= AT_RISK_HOURS:
+        status = 'at_risk'
+    else:
+        status = 'off_track'
+    rate = row['rate'] if row.get('rate') else 1.0
+    sessions = math.ceil(round(gap / (SESSION_HOURS * max(rate, 0.1)), 6)) if gap > 0 else 0
+    return dict(status=status, shortfall=round(gap, 2), sessions_needed=sessions,
+                pct_complete=round(min(1.0, done / target), 4) if target else 1.0)
+
+
 def tracking(db,cutoff,projection=None, *, observed_only=False):
     review=date.fromisoformat(cutoff)
     year=review.year
@@ -157,6 +184,20 @@ def tracking(db,cutoff,projection=None, *, observed_only=False):
                  rate=None if observed_only else (projection.rate_on(cutoff) if projection else rate),
                  forecast=None if observed_only else round(predicted,2),
                  gap=None if observed_only else round(max(0,t['hours']-predicted),2))
+        # Pace to date: the share of the annual target due by the last observed day.
+        observed_day=date.fromisoformat(min(observation_cutoff, end.isoformat())[:10])
+        t['pace_to_date']=round(t['hours']*max(0,(observed_day-start).days)/(end-start).days,2)
+        t.update(progress_status(t))
+        # Monthly view for the review year: completed (observed), scheduled after the observation
+        # cutoff, and expected hours from those bookings (None without a forecast).
+        t['monthly']=[]
+        for m in range(1,13):
+            key=f'{year}-{m:02d}'
+            t['monthly'].append(dict(
+                month=key,
+                completed=sum(r['hours'] for r in past if r['day'][:7]==key),
+                booked=sum(r['hours'] for r in remaining if r['day'][:7]==key),
+                expected=None if observed_only else round(sum(h for d,h in expected if d[:7]==key),2)))
         t['curve']=[]
         for pt,d in zip(curves,dates):
             day=d.isoformat()

@@ -115,7 +115,15 @@ The action catalog applies the checker's driver rules (shift buffer and booking 
 
 Open **Training calendar** to browse the saved schedule by month or year. Select a day to see sessions, trainers and available seats. From the attendance snapshot onward, **Review in planner** sets that day as the redistribution review date. Trainers see their assigned classes, and trainees see their own sessions and attendance.
 
-**Tracking Engine** shows monthly completed hours, scheduled hours and target pace across the full scenario. Completed hours stop at the attendance snapshot. Annual targets reset in January, while the rolling 90-day attendance estimate can use observations from the previous year.
+**Tracking Engine** reads from top to bottom:
+
+1. **Where things stand:** the year's target, completed hours, hours against target pace, the year-end forecast (or booked coverage without Moirai) and how many drivers need attention.
+2. **Progress against the annual target:** a running total against target pace, with a marker at the last recorded day and the forecast to year end.
+3. **Drivers needing attention:** every driver-course target with a status (*Complete*, *On track*, *At risk* if short by up to one 2-hour session, *Off track* if short by more), a progress bar with a pace marker, hours still needed and roughly how many extra sessions to book. Select a name to focus the page on that driver.
+4. **Monthly detail** (folded): completed against booked hours per month for the review year.
+5. **Moirai vs simple baseline** (folded) and **How these numbers are worked out**.
+
+The Driver and Course filters apply to every section. "Still needed" adds up each target's own shortfall, so drivers ahead of target don't hide drivers behind it. Status, pace and sessions to book are calculated in `engine.progress_status` and checked in `test_tracking.py`. Completed hours stop at the attendance snapshot. Annual targets reset in January, while the rolling 90-day attendance estimate can use observations from the previous year.
 
 The selected review date is the beginning of the day. Observed hours are capped at the attendance snapshot. Moirai uses up to the review date or snapshot, whichever comes first, and needs 16 weekly bins with at least four observed weeks. Its four pooled weekly P50 rates weight individual booked hours by session date. The fourth weekly rate is carried forward as an explicit assumption for bookings beyond the model horizon. Predicted year-end hours equal completed hours plus these expected booked hours. Training targets accrue linearly across the year, and a positive difference between the full target and predicted completion flags risk. Historical views approximate bookings using the recorded roster because booking creation timestamps are unavailable.
 

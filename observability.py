@@ -37,10 +37,23 @@ def init(db):
     db.executescript(SCHEMA)
 
 
+def normalize_env():
+    """Strip stray whitespace (e.g. a newline pasted into a dashboard field) from tracing settings,
+    so LangChain's own tracer sees the same values the status panel reports."""
+    for name in ('LANGSMITH_TRACING', 'LANGCHAIN_TRACING_V2', 'LANGSMITH_API_KEY', 'LANGCHAIN_API_KEY',
+                 'LANGSMITH_PROJECT', 'LANGCHAIN_PROJECT', 'LANGSMITH_ENDPOINT', 'LANGCHAIN_ENDPOINT'):
+        value = os.environ.get(name)
+        if value is not None and value != value.strip():
+            os.environ[name] = value.strip()
+
+
+normalize_env()
+
+
 def langsmith_status():
     """Whether LangChain will export traces to LangSmith, without revealing the key."""
-    flag = (os.getenv('LANGSMITH_TRACING') or os.getenv('LANGCHAIN_TRACING_V2') or '').lower() in ('1', 'true', 'yes')
-    key = bool(os.getenv('LANGSMITH_API_KEY') or os.getenv('LANGCHAIN_API_KEY'))
+    flag = (os.getenv('LANGSMITH_TRACING') or os.getenv('LANGCHAIN_TRACING_V2') or '').strip().lower() in ('1', 'true', 'yes')
+    key = bool((os.getenv('LANGSMITH_API_KEY') or os.getenv('LANGCHAIN_API_KEY') or '').strip())
     return dict(
         enabled=flag and key, tracing_flag=flag, api_key_set=key,
         project=os.getenv('LANGSMITH_PROJECT') or os.getenv('LANGCHAIN_PROJECT') or 'default',

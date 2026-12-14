@@ -51,7 +51,6 @@ svg text { fill: var(--muted); }
 .chart-forecast { stroke: var(--chart-forecast); }
 #chart { max-width: 640px; }
 #trend { max-height: 330px; }
-#seriesChart { max-height: 300px; }
 .chart-legend { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 0; list-style: none; color: var(--muted); }
 .chart-legend li::before { content: ""; display: inline-block; width: 1.4rem; margin-right: 6px; vertical-align: middle; border-top: 3px solid var(--series-color); }
 .chart-legend .dashed::before { border-top-style: dashed; }
@@ -73,6 +72,52 @@ dialog::backdrop { background: #14273d66; }
 .obs-track { position:relative; height:12px; background:var(--surface-tint); border-radius:6px; }
 .obs-bar { position:absolute; top:0; height:12px; border-radius:6px; background:var(--chart-actual); min-width:2px; }
 .obs-bar.llm { background:var(--chart-forecast); } .obs-bar.error { background:var(--error); }
+
+.tracking-intro { color: var(--muted); margin: 0 0 12px; }
+.tracking-filters { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: center; margin-bottom: 16px; }
+.kpis { margin: 8px 0 0; }
+.kpis > div { display: flex; flex-direction: column; gap: 2px; }
+.kpis span { color: var(--muted); font-size: .85rem; }
+.kpis strong { font-size: 1.45rem; }
+.kpis small { color: var(--muted); }
+.kpi-bad { color: var(--error); }
+.chart-note { color: var(--muted); font-size: .9rem; }
+.chart-wrap { position: relative; }
+.chart-wrap svg { width: 100%; height: auto; display: block; }
+.chart-wrap text { fill: var(--muted); }
+.chart-wrap .end-label { fill: var(--ink); font-size: 12px; font-weight: 600; }
+.chart-ref { stroke: var(--chart-target); stroke-width: 1.5; stroke-dasharray: 6 4; fill: none; }
+.chart-today { stroke: var(--ink); stroke-width: 1; stroke-dasharray: 2 3; }
+.chart-gap { stroke: var(--error); stroke-width: 2; }
+.chart-cross { stroke: var(--line-strong); stroke-width: 1; }
+.chart-tip { position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: .82rem; box-shadow: var(--shadow); white-space: nowrap; z-index: 2; }
+.chart-tip b { display: block; margin-bottom: 2px; }
+.chart-legend .bar::before { border-top: 0; height: .8rem; width: .8rem; background: var(--series-color); border-radius: 2px; }
+.chart-legend .hatch::before { border-top: 0; height: .8rem; width: .8rem; border-radius: 2px; border: 1px solid var(--chart-actual);
+  background: repeating-linear-gradient(45deg, var(--chart-actual) 0 1.5px, var(--surface-tint) 1.5px 4px); }
+.chart-legend .ref::before { border-top-width: 1.5px; border-top-style: dashed; }
+.status-filter { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.status-filter button { padding: 6px 12px; border-radius: 999px; }
+.status-filter button[aria-pressed="true"] { background: var(--blue); color: var(--on-accent); border-color: var(--blue); }
+.status { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; font-weight: 600; font-size: .85rem; color: var(--ink); }
+.status i { font-style: normal; display: inline-grid; place-items: center; width: 1.15rem; height: 1.15rem; border-radius: 50%; color: #fff; font-size: .7rem; font-weight: 700; }
+.status.off_track i { background: #dc3c3d; }
+.status.at_risk i { background: #fbb315; color: #3d2a00; }
+.status.on_track i { background: #0aac23; }
+.status.complete i { background: var(--blue); }
+.progress { position: relative; width: 120px; height: 8px; border-radius: 4px; background: var(--line-subtle); display: inline-block; vertical-align: middle; margin-right: 8px; }
+.progress b { position: absolute; inset: 0 auto 0 0; border-radius: 4px; background: var(--chart-actual); }
+.progress em { position: absolute; top: -3px; width: 2px; height: 14px; background: var(--ink); }
+.linkish { background: none; border: 0; padding: 0; color: var(--blue); text-decoration: underline; cursor: pointer; font: inherit; }
+details.fold { margin: 18px 0; padding: clamp(16px, 3vw, 28px); }
+details.fold > summary { cursor: pointer; display: flex; align-items: baseline; gap: 12px; list-style: none; }
+details.fold > summary::-webkit-details-marker { display: none; }
+details.fold > summary h2 { margin: 0; display: inline; }
+details.fold > summary::before { content: "▸"; color: var(--muted); }
+details.fold[open] > summary::before { content: "▾"; }
+details.fold[open] > summary { margin-bottom: 12px; }
+.fold-note { color: var(--muted); font-size: .9rem; }
+.method li { margin-bottom: 6px; }
 </style>
 <body class="workspace">
 <header class="workspace-header">
@@ -118,41 +163,57 @@ dialog::backdrop { background: #14273d66; }
 <section class="card"><h2>Ranked drafts</h2><div id="plans"></div></section>
 <section class="card"><h2>Participant review</h2><button id="refreshReviews" type="button" class="outline-button">Refresh responses</button><div id="reviews"></div></section>
 <section class="card"><h2>Latest sampling run</h2><div id="validation" class="table-scroll"></div></section></div><div id="trackingPanel" hidden>
-<section class="card">
-  <h2>Training shortfalls</h2>
-  <label>Driver <select id="driverFilter"></select></label><label>Course <select id="courseFilter"></select></label>
-  <p id="shortfallSummary" role="status">Loading shortfalls…</p>
-  <div class="scroll table-scroll" id="shortfalls"></div>
+<p id="trackingIntro" class="tracking-intro"></p>
+<div class="tracking-filters">
+  <label>Driver <select id="driverFilter"></select></label>
+  <label>Course <select id="courseFilter"></select></label>
+  <button id="clearTrackingFilters" type="button" class="outline-button" hidden>Show everyone</button>
+</div>
+<section class="card"><h2>Where things stand</h2>
+  <div class="metrics kpis" id="trackingMetrics"></div>
 </section>
-<section class="card"><h2>Monthly training hours across both years</h2>
-<p id="seriesNote"></p>
-<svg id="seriesChart" viewBox="0 0 800 245" role="img" aria-label="Monthly completed hours, booked hours, and target pace"></svg>
-<ul class="chart-legend">
-  <li style="--series-color:var(--chart-actual)">Completed hours</li>
-  <li class="dashed" style="--series-color:var(--chart-target)">Target pace</li>
-  <li class="dashed" style="--series-color:var(--chart-forecast)">Booked hours</li>
-</ul>
-<details><summary>Monthly values</summary><div class="scroll table-scroll" id="seriesTable"></div></details>
-</section><section class="card"><h2>Completion and year-end forecast</h2>
-<div class="metrics" id="trackingMetrics"></div>
-<svg id="trend" viewBox="0 0 720 230" role="img" aria-label="Cumulative training hours over the selected year"></svg>
-<p><small>Blue · completed hours &emsp; Dashed slate · target pace &emsp; Dashed indigo · forecast</small></p>
-<p id="modelNote"></p>
-<div id="traineeDraftPanel" hidden>
-  <button id="traineeDraftButton" type="button" class="outline-button">Draft trainee forecast message</button>
-  <p id="traineeDraftStatus" role="status"></p>
-  <p id="traineeDraftText" style="white-space:pre-line"></p>
-</div></section>
-<section class="card">
-  <h2>Moirai 2.0 attendance forecast</h2>
-  <p>Compare the rolling baseline with Moirai across the four weeks from the selected review date.</p>
+<section class="card chart-card"><h2>Progress against the annual target</h2>
+  <p id="trendNote" class="chart-note"></p>
+  <div class="chart-wrap"><svg id="trend" viewBox="0 0 760 270" role="img" aria-label="Cumulative completed hours against target pace, with the year-end forecast"></svg><div class="chart-tip" id="trendTip" hidden></div></div>
+  <ul class="chart-legend" id="trendLegend"></ul>
+  <details><summary>Show as a table</summary><div class="table-scroll" id="trendTable"></div></details>
+  <p id="modelNote" class="chart-note"></p>
+  <div id="traineeDraftPanel" hidden>
+    <button id="traineeDraftButton" type="button" class="outline-button">Draft trainee forecast message</button>
+    <p id="traineeDraftStatus" role="status"></p>
+    <p id="traineeDraftText" style="white-space:pre-line"></p>
+  </div>
+</section>
+<section class="card"><h2>Drivers needing attention</h2>
+  <div class="status-filter" id="statusFilter" role="group" aria-label="Filter by status"></div>
+  <p id="shortfallSummary" role="status">Loading…</p>
+  <div class="scroll table-scroll" id="shortfalls"></div>
+  <p class="chart-note">Select a driver's name to focus the whole page on them. To fix shortfalls, open the <a href="#redistribution">Sampler &amp; Hard Constraint Checker</a> and generate options.</p>
+</section>
+<details class="card fold"><summary><h2>Monthly detail</h2><span id="monthSummary" class="fold-note"></span></summary>
+  <div class="chart-wrap"><svg id="monthChart" viewBox="0 0 760 250" role="img" aria-label="Monthly completed and booked training hours against the monthly target"></svg><div class="chart-tip" id="monthTip" hidden></div></div>
+  <ul class="chart-legend" id="monthLegend"></ul>
+  <details><summary>Show as a table</summary><div class="table-scroll" id="monthTable"></div></details>
+</details>
+<details class="card fold"><summary><h2>Next four weeks: Moirai vs simple baseline</h2><span class="fold-note">Advanced</span></summary>
+  <p>Weekly attendance forecasts from the review date. <b>P10 / P50 / P90</b> are the low, likely and high attendance rates; P50 is what the year-end forecast uses. The baseline is each driver's recent attendance rate.</p>
   <button id="compareMoirai" type="button" class="outline-button">Compare forecasts</button>
   <button id="moiraiDraftButton" type="button" class="outline-button" hidden>Draft team forecast message</button>
   <p id="moiraiStatus" role="status"></p>
   <div id="moiraiResult" class="table-scroll"></div>
   <p id="moiraiDraftStatus" role="status"></p>
   <p id="moiraiDraftText" style="white-space:pre-line"></p>
-</section>
+</details>
+<details class="card fold"><summary><h2>How these numbers are worked out</h2></summary>
+  <ul class="method">
+    <li><b>Target pace</b> spreads each annual target evenly across the year. <b>Against pace</b> compares completed hours with the pace due by the last recorded day.</li>
+    <li><b>Year-end forecast</b> = completed hours + every booked session × the forecast attendance rate for its week (Moirai P50). Without a Moirai forecast, the page shows <b>booked coverage</b> instead: completed + booked hours, assuming everyone attends.</li>
+    <li><b>Status</b>: <i>Complete</i> once the target is met; <i>On track</i> if the forecast reaches the target; <i>At risk</i> if it is short by up to one 2-hour session; <i>Off track</i> if it is short by more.</li>
+    <li><b>Still needed</b> adds up each target's own shortfall. Drivers ahead of their target don't make up for drivers behind, so it can be larger than the gap between the fleet total and the overall target shown on the chart.</li>
+    <li><b>Sessions to book</b> = hours short ÷ (2 h × expected attendance rate), rounded up, because not every booked session is attended.</li>
+    <li>Attendance is only recorded up to the snapshot. A review date before it hides later outcomes; a review date after it treats later sessions as forecast.</li>
+  </ul>
+</details>
 </div>
 <div id="responsiblePanel" hidden>
   <section class="card">
@@ -432,6 +493,13 @@ async function loadDirectory() {
 }
 el('directorySearch').oninput=renderDirectory;
 
+const STATUS={off_track:['✕','Off track'],at_risk:['!','At risk'],on_track:['✓','On track'],complete:['✓','Complete']};
+const STATUS_ORDER=['off_track','at_risk','on_track','complete'];
+let statusView='attention';
+const fmtH=v=>v==null?'—':Math.abs(v)>=100?Math.round(v).toLocaleString():Number(v.toFixed(1)).toLocaleString();
+function niceTicks(max,n=4){const raw=max/n,mag=10**Math.floor(Math.log10(raw)),step=[1,2,2.5,4,5,10].map(f=>f*mag).find(s=>s>=raw);
+ const top=Math.ceil(max/step)*step;return {top,ticks:Array.from({length:Math.round(top/step)+1},(_,i)=>i*step)}}
+const fmtDate=iso=>new Date(iso+'T00:00:00').toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'});
 function trackingFilters(s){
  trackingState=s;
  for(const [id,key,label,all] of [['driverFilter','driver_id','name','All drivers'],['courseFilter','course_id','title','All courses']]){
@@ -441,47 +509,169 @@ function trackingFilters(s){
  }
  renderTracking();
 }
+el('clearTrackingFilters').onclick=()=>{el('driverFilter').value='';el('courseFilter').value='';renderTracking()};
+function focusDriver(id){el('driverFilter').value=String(id);renderTracking();el('trackingIntro').scrollIntoView({behavior:'smooth'})}
+function placeTip(tip,wrap,svgX,svgY,html,svg){
+ tip.innerHTML=html;tip.hidden=false;
+ const box=svg.getBoundingClientRect(),k=box.width/svg.viewBox.baseVal.width;
+ const left=svgX*k,top=svgY*k;
+ tip.style.left=Math.min(Math.max(0,left+12),box.width-tip.offsetWidth)+'px';
+ tip.style.top=Math.max(0,top-tip.offsetHeight-8)+'px';
+}
 function renderTracking(){
  const s=trackingState;
- el('traineeDraftStatus').textContent='';
- el('traineeDraftText').textContent='';
- el('traineeDraftPanel').hidden=!s.forecast||!el('driverFilter').value;
+ const forecastMode=!!s.forecast;
+ el('traineeDraftStatus').textContent='';el('traineeDraftText').textContent='';
+ el('traineeDraftPanel').hidden=!forecastMode||!el('driverFilter').value;
  const driver=el('driverFilter').value,course=el('courseFilter').value;
- const matches=r=>(!driver||String(r.driver_id)===driver)&&(!course||String(r.course_id)===course);
- const rows=s.targets.filter(matches),shortfalls=s.shortfalls.filter(matches);
- const basis=s.forecast?'Moirai year-end forecast':'Completed hours plus current bookings';
- const gapLabel=s.forecast?'Projected gap (h)':'Uncovered hours';
- const gap=shortfalls.reduce((sum,r)=>sum+r.gap,0);
- const count=new Set(shortfalls.map(r=>r.driver_id)).size;
- el('shortfallSummary').textContent=basis+' · '+(count
-   ? `${count} ${count===1?'driver':'drivers'} · ${gap.toLocaleString(undefined,{maximumFractionDigits:2})} ${s.forecast?'projected missing hours':'uncovered hours'}`
-   : 'No shortfalls for this selection.');
- el('shortfalls').innerHTML=shortfalls.length?table(['Driver','Course','Target (h)','Completed (h)',s.forecast?'Moirai forecast (h)':'Booked (h)',gapLabel],
-   shortfalls.map(r=>[r.name,r.title,r.target,r.completed,s.forecast?r.forecast:r.booked,r.gap])):'';
- el('trend').hidden=!rows.length;
- if(!rows.length){
-   el('trackingMetrics').replaceChildren();
-   el('modelNote').textContent='No training targets match this selection.';
-   return;
- }
- const total=k=>rows.some(r=>r[k]===null)?null:rows.reduce((n,r)=>n+r[k],0);
- const hours=n=>n===null?'—':Number(n.toFixed(1)).toLocaleString();
- el('trackingMetrics').innerHTML=[['Annual target',total('hours')],['Completed',total('actual')],['Moirai year-end forecast',total('forecast')],['Projected shortfall',total('gap')]].map(([l,v])=>'<div>'+l+'<strong>'+hours(v)+(v===null?'':' h')+'</strong></div>').join('');
- const points=s.curve.map((p,i)=>Object.fromEntries(['target','actual','forecast'].map(k=>[k,rows[0].curve[i][k]===null?null:rows.reduce((n,r)=>n+r.curve[i][k],0)])));
- const peak=Math.max(1,...points.flatMap(p=>Object.values(p))),base=Date.parse(s.curve[0].day),span=Date.parse(s.curve.at(-1).day)-base;
- const x=i=>54+640*(Date.parse(s.curve[i].day)-base)/span,y=v=>190-165*v/peak;
+ el('clearTrackingFilters').hidden=!driver&&!course;
+ const rows=s.targets.filter(r=>(!driver||String(r.driver_id)===driver)&&(!course||String(r.course_id)===course));
+ const review=s.date,observed=s.date<s.snapshot?s.date:s.snapshot;
+ el('trackingIntro').textContent=(s.date<s.snapshot
+   ? `Looking back from ${fmtDate(review)}. Attendance after this date is hidden, so later sessions count as forecast.`
+   : `Figures as of ${fmtDate(review)}. Attendance is recorded up to ${fmtDate(s.snapshot)}; everything after that is ${forecastMode?'forecast':'booked but not yet attended'}.`)
+   +(driver||course?' Filtered to '+[driver&&rows[0]?.name,course&&rows[0]?.title].filter(Boolean).join(' · ')+'.':'');
+ if(!rows.length){el('trackingMetrics').innerHTML='';el('trend').innerHTML='';el('shortfalls').innerHTML='';el('shortfallSummary').textContent='No training targets match this selection.';return}
+ const sum=k=>rows.reduce((n,r)=>n+(r[k]??0),0);
+ const target=sum('hours'),done=sum('actual'),pace=sum('pace_to_date'),booked=sum('booked');
+ const yearEnd=forecastMode?sum('forecast'):done+booked;
+ // Needed hours add up each target's own shortfall: drivers ahead of target don't cover drivers behind.
+ const needed=rows.reduce((n,r)=>n+r.shortfall,0);
+ const vsPace=done-pace;
+ const attention=rows.filter(r=>r.status==='off_track'||r.status==='at_risk');
+ const attentionDrivers=new Set(attention.map(r=>r.driver_id)).size;
+ const tile=(label,value,sub,bad)=>'<div><span>'+esc(label)+'</span><strong'+(bad?' class="kpi-bad"':'')+'>'+value+'</strong><small>'+sub+'</small></div>';
+ el('trackingMetrics').innerHTML=[
+  tile(`${s.date.slice(0,4)} target`,fmtH(target)+' h',`${rows.length} driver-course ${rows.length===1?'target':'targets'}`),
+  tile('Completed',fmtH(done)+' h',`${Math.round(100*done/target)}% of target`),
+  tile('Against pace',(vsPace>=0?'+':'−')+fmtH(Math.abs(vsPace))+' h',`${vsPace>=0?'ahead of':'behind'} the ${fmtH(pace)} h due by ${fmtDate(observed)}`,vsPace<-.05*target),
+  tile(forecastMode?'Year-end forecast':'Booked coverage',fmtH(yearEnd)+' h',`${Math.round(100*yearEnd/target)}% of target · `+(needed>0?`${fmtH(needed)} h still needed`:'every target covered'),needed>0),
+  tile('Needs attention',attentionDrivers+(attentionDrivers===1?' driver':' drivers'),`${rows.filter(r=>r.status==='off_track').length} off track · ${rows.filter(r=>r.status==='at_risk').length} at risk`,attentionDrivers>0)
+ ].join('');
+ drawTrend(s,rows,forecastMode,observed,target,yearEnd);
+ renderAttention(rows,forecastMode);
+ drawMonths(s,rows,forecastMode,observed);
+ el('modelNote').textContent=forecastMode
+   ? `${s.forecast.variant} Moirai forecast from ${fmtDate(s.forecast.anchor)}: each booked session counts at the forecast attendance rate for its week (the rate after week four is carried forward).`+(s.forecast.note?' '+s.forecast.note:'')
+   : 'No Moirai forecast is available here, so the year-end figure is booked coverage: completed hours plus booked hours, assuming every booking is attended.';
+}
+function drawTrend(s,rows,forecastMode,observed,target,yearEnd){
+ const days=s.curve.map(p=>p.day);
+ const pts=days.map((day,i)=>{
+  const t=rows.reduce((n,r)=>n+r.curve[i].target,0);
+  const a=rows[0].curve[i].actual===null?null:rows.reduce((n,r)=>n+r.curve[i].actual,0);
+  let f=null;
+  if(forecastMode)f=rows[0].curve[i].forecast===null?null:rows.reduce((n,r)=>n+r.curve[i].forecast,0);
+  else if(day>=observed){ // booked coverage: completed + bookings in months before this day
+   const done=rows.reduce((n,r)=>n+r.actual,0);
+   f=done+rows.reduce((n,r)=>n+r.monthly.filter(m=>m.month+'-01'<day&&m.month>=observed.slice(0,7)).reduce((x,m)=>x+m.booked,0),0);
+   if(day===days.at(-1))f=done+rows.reduce((n,r)=>n+r.booked,0);
+  }
+  return {day,t,a,f};
+ });
+ const W=760,L=56,R=600,T=18,B=228;
+ const base=Date.parse(days[0]),span=Date.parse(days.at(-1))-base;
+ const x=d=>L+(R-L)*(Date.parse(d)-base)/span;
+ const {top:peak,ticks}=niceTicks(Math.max(1,target,yearEnd,...pts.map(p=>p.a??0)));
+ const y=v=>B-(B-T)*v/peak;
  let svg='';
- for(const f of [0,.5,1])svg+='<path class="chart-grid" d="M54 '+y(f*peak)+'h640"/><text x="48" y="'+(y(f*peak)+4)+'" text-anchor="end" font-size="12">'+hours(f*peak)+'</text>';
- for(const [month,label] of [['01','Jan'],['04','Apr'],['07','Jul'],['10','Oct']]){
- const i=s.curve.findIndex(p=>p.day.slice(5)===month+'-01');svg+='<text x="'+x(i)+'" y="214" font-size="12">'+label+'</text>'}
- svg+='<text x="690" y="214" text-anchor="end" font-size="12">Year end</text>';
- for(const [k,dash] of [['target','5 4'],['actual',''],['forecast','8 4']]){
- const pts=points.map((p,i)=>p[k]===null?'':x(i)+','+y(p[k])).filter(Boolean);
- svg+='<polyline class="chart-'+k+'" fill="none" stroke-width="3" stroke-dasharray="'+dash+'" points="'+pts.join(' ')+'"/>'}
- el('trend').innerHTML=svg;
- el('modelNote').textContent=s.forecast
-   ? s.forecast.variant+' Moirai forecast from '+s.forecast.anchor+'. Booked hours use the team’s median attendance for their week. Beyond week four, the projection carries forward the week-four rate.'+(s.forecast.note?' '+s.forecast.note:'')
-   : s.forecast_error;
+ for(const v of ticks)svg+=`<path class="chart-grid" d="M${L} ${y(v)}H${R}"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end" font-size="12">${fmtH(v)}</text>`;
+ ['01','03','05','07','09','11'].forEach(m=>{const d=days[0].slice(0,4)+'-'+m+'-01';svg+=`<text x="${x(d)}" y="${B+20}" text-anchor="middle" font-size="12">${new Date(d+'T00:00:00').toLocaleDateString(undefined,{month:'short'})}</text>`});
+ svg+=`<text x="${R}" y="${B+20}" text-anchor="end" font-size="12">Year end</text>`;
+ // review/observation marker
+ const ox=x(observed);
+ svg+=`<path class="chart-today" d="M${ox} ${T}V${B}"/><text x="${ox-6}" y="${B-8}" text-anchor="end" font-size="11">Recorded to ${esc(fmtDate(observed))}</text>`;
+ const line=(key,cls,extra='')=>{const p=pts.filter(q=>q[key]!=null).map(q=>x(q.day)+','+y(q[key]));return p.length>1?`<polyline class="${cls}" fill="none" ${extra} points="${p.join(' ')}"/>`:''};
+ svg+=line('t','chart-ref');
+ svg+=line('a','chart-actual','stroke-width="2.5" stroke-linecap="round"');
+ svg+=line('f','chart-forecast','stroke-width="2.5" stroke-dasharray="7 5" stroke-linecap="round"');
+ const lastA=[...pts].reverse().find(p=>p.a!=null);
+ if(lastA)svg+=`<circle class="chart-actual" cx="${x(lastA.day)}" cy="${y(lastA.a)}" r="4.5" fill="var(--surface)" stroke-width="2.5"/>`;
+ // year-end gap bracket
+ const endX=x(days.at(-1));
+ if(yearEnd<target-0.05)svg+=`<path class="chart-gap" d="M${endX+6} ${y(target)}V${y(yearEnd)}"/><path class="chart-gap" d="M${endX+2} ${y(target)}h8M${endX+2} ${y(yearEnd)}h8"/>`;
+ // end labels with collision nudging
+ const labels=[{v:target,t:`Target ${fmtH(target)} h`},{v:yearEnd,t:`${forecastMode?'Forecast':'Booked coverage'} ${fmtH(yearEnd)} h`}];
+ if(yearEnd<target-0.05)labels.push({v:(target+yearEnd)/2,t:`${fmtH(target-yearEnd)} h below target`,bad:true});
+ labels.sort((a,b)=>y(a.v)-y(b.v));
+ let prev=-1e9;labels.forEach(l=>{l.y=Math.max(y(l.v)+4,prev+15);prev=l.y});
+ labels.forEach(l=>svg+=`<text class="end-label" x="${endX+16}" y="${l.y}" font-size="12"${l.bad?' style="fill:var(--error)"':''}>${esc(l.t)}</text>`);
+ if(lastA)svg+=`<text class="end-label" x="${x(lastA.day)+8}" y="${y(lastA.a)+24}">Completed</text><text class="end-label" x="${x(lastA.day)+8}" y="${y(lastA.a)+39}">${fmtH(lastA.a)} h</text>`;
+ svg+=`<path id="trendCross" class="chart-cross" d="" /><rect id="trendHit" x="${L}" y="${T}" width="${R-L}" height="${B-T}" fill="transparent"/>`;
+ const chart=el('trend');chart.innerHTML=svg;
+ el('trendNote').textContent=`Running total of hours for ${days[0].slice(0,4)}. The grey dashed line is where the target says you should be; the dashed ${forecastMode?'forecast':'coverage'} line shows where you are heading.`;
+ el('trendLegend').innerHTML='<li style="--series-color:var(--chart-actual)">Completed</li><li class="dashed" style="--series-color:var(--chart-forecast)">'+(forecastMode?'Year-end forecast':'Completed + booked')+'</li><li class="ref" style="--series-color:var(--chart-target)">Target pace</li>';
+ el('trendTable').innerHTML=table(['Date','Target pace (h)','Completed (h)',forecastMode?'Forecast (h)':'Completed + booked (h)'],pts.map(p=>[fmtDate(p.day),fmtH(p.t),fmtH(p.a),fmtH(p.f)]));
+ const hit=el('trendHit'),tip=el('trendTip');
+ hit.onmousemove=e=>{
+  const box=chart.getBoundingClientRect(),vx=(e.clientX-box.left)*chart.viewBox.baseVal.width/box.width;
+  const p=pts.reduce((b,q)=>Math.abs(x(q.day)-vx)<Math.abs(x(b.day)-vx)?q:b,pts[0]);
+  el('trendCross').setAttribute('d',`M${x(p.day)} ${T}V${B}`);
+  placeTip(tip,null,x(p.day),y(Math.max(p.t,p.a??0,p.f??0)),`<b>${esc(fmtDate(p.day))}</b>Target pace ${fmtH(p.t)} h`+(p.a!=null?`<br>Completed ${fmtH(p.a)} h`:'')+(p.f!=null?`<br>${forecastMode?'Forecast':'Completed + booked'} ${fmtH(p.f)} h`:''),chart);
+ };
+ hit.onmouseleave=()=>{tip.hidden=true;el('trendCross').setAttribute('d','')};
+}
+function statusChip(st){const [icon,label]=STATUS[st];return `<span class="status ${st}"><i aria-hidden="true">${icon}</i>${label}</span>`}
+function renderAttention(rows,forecastMode){
+ const counts=Object.fromEntries(STATUS_ORDER.map(k=>[k,rows.filter(r=>r.status===k).length]));
+ const views=[['attention','Needs attention',counts.off_track+counts.at_risk],['off_track','Off track',counts.off_track],['at_risk','At risk',counts.at_risk],['on_track','On track',counts.on_track],['complete','Complete',counts.complete],['all','All',rows.length]];
+ el('statusFilter').innerHTML=views.map(([k,l,n])=>`<button type="button" class="outline-button" data-view="${k}" aria-pressed="${statusView===k}">${l} (${n})</button>`).join('');
+ el('statusFilter').querySelectorAll('button').forEach(b=>b.onclick=()=>{statusView=b.dataset.view;renderAttention(rows,forecastMode)});
+ const shown=rows.filter(r=>statusView==='all'||(statusView==='attention'?(r.status==='off_track'||r.status==='at_risk'):r.status===statusView))
+   .sort((a,b)=>STATUS_ORDER.indexOf(a.status)-STATUS_ORDER.indexOf(b.status)||b.shortfall-a.shortfall||a.name.localeCompare(b.name));
+ const shortHours=shown.reduce((n,r)=>n+r.shortfall,0),sessions=shown.reduce((n,r)=>n+r.sessions_needed,0);
+ el('shortfallSummary').textContent=shown.length
+   ? (n=>`${n} ${n===1?'driver':'drivers'}`)(new Set(shown.map(r=>r.driver_id)).size)+` · ${shown.length} course ${shown.length===1?'target':'targets'}`+(shortHours?` · ${fmtH(shortHours)} h still needed · about ${sessions} extra ${sessions===1?'session':'sessions'} to book`:'')
+   : 'Nobody in this group for the current selection.';
+ const yearEndLabel=forecastMode?'Year-end forecast':'Completed + booked';
+ el('shortfalls').innerHTML=shown.length?'<table><thead><tr><th>Status</th><th>Driver</th><th>Course</th><th>Progress</th><th>'+yearEndLabel+'</th><th>Short by</th><th>To book</th></tr></thead><tbody>'+
+  shown.map(r=>{
+   const pct=Math.round(100*r.pct_complete),pacePct=Math.min(100,Math.round(100*r.pace_to_date/r.hours));
+   const end=forecastMode?r.forecast:r.actual+r.booked;
+   return '<tr><td>'+statusChip(r.status)+'</td><td><button type="button" class="linkish" data-driver="'+r.driver_id+'">'+esc(r.name)+'</button></td><td>'+esc(r.title)+'</td>'+
+    '<td title="'+pct+'% done · pace due '+pacePct+'%"><span class="progress"><b style="width:'+pct+'%"></b><em style="left:calc('+pacePct+'% - 1px)"></em></span>'+fmtH(r.actual)+' / '+fmtH(r.hours)+' h</td>'+
+    '<td>'+fmtH(end)+' h</td><td>'+(r.shortfall>0?fmtH(r.shortfall)+' h':'—')+'</td><td>'+(r.sessions_needed?'≈ '+r.sessions_needed+' '+(r.sessions_needed===1?'session':'sessions'):'—')+'</td></tr>';
+  }).join('')+'</tbody></table><p class="chart-note">Bar = hours completed; the black tick marks the target pace due by the last recorded day.</p>':'';
+ el('shortfalls').querySelectorAll('[data-driver]').forEach(b=>b.onclick=()=>focusDriver(b.dataset.driver));
+}
+function roundTop(x,y,w,h,r){r=Math.min(r,h,w/2);return `M${x} ${y+h}V${y+r}Q${x} ${y} ${x+r} ${y}H${x+w-r}Q${x+w} ${y} ${x+w} ${y+r}V${y+h}Z`}
+function drawMonths(s,rows,forecastMode,observed){
+ const year=Number(s.date.slice(0,4)),yearDays=(Date.UTC(year+1,0,1)-Date.UTC(year,0,1))/864e5;
+ const months=rows[0].monthly.map((m,i)=>{
+  const dim=(Date.UTC(year,i+1,1)-Date.UTC(year,i,1))/864e5;
+  return {month:m.month,target:rows.reduce((n,r)=>n+r.hours*dim/yearDays,0),
+   completed:rows.reduce((n,r)=>n+r.monthly[i].completed,0),booked:rows.reduce((n,r)=>n+r.monthly[i].booked,0),
+   expected:forecastMode?rows.reduce((n,r)=>n+(r.monthly[i].expected??0),0):null};
+ });
+ const L=56,R=700,T=14,B=210,{top:peak,ticks}=niceTicks(Math.max(1,...months.map(m=>Math.max(m.target,m.completed+m.booked))));
+ const y=v=>B-(B-T)*v/peak,step=(R-L)/12,bw=step*.56;
+ let svg='<defs><pattern id="hatchBooked" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect width="6" height="6" fill="var(--surface-tint)"/><rect width="2" height="6" fill="var(--chart-actual)"/></pattern></defs>';
+ for(const v of ticks)svg+=`<path class="chart-grid" d="M${L} ${y(v)}H${R}"/><text x="${L-8}" y="${y(v)+4}" text-anchor="end" font-size="12">${fmtH(v)}</text>`;
+ months.forEach((m,i)=>{
+  const cx=L+step*i+(step-bw)/2,label=new Date(m.month+'-01T00:00:00').toLocaleDateString(undefined,{month:'short'});
+  const hc=B-y(m.completed),hb=B-y(m.booked);
+  if(m.completed>0)svg+=`<path d="${roundTop(cx,y(m.completed),bw,hc,m.booked>0?0:4)}" fill="var(--chart-actual)"/>`;
+  if(m.booked>0){const top=y(m.completed+m.booked),gap=m.completed>0?2:0;svg+=`<path d="${roundTop(cx,top,bw,Math.max(0,hb-gap),4)}" fill="url(#hatchBooked)" stroke="var(--chart-actual)" stroke-width="1"/>`}
+  svg+=`<text x="${cx+bw/2}" y="${B+18}" text-anchor="middle" font-size="12">${label}</text>`;
+  svg+=`<rect class="month-hit" data-i="${i}" x="${L+step*i}" y="${T}" width="${step}" height="${B-T}" fill="transparent"/>`;
+ });
+ // monthly target reference: one dashed line per month, named at the end
+ svg+='<path class="chart-ref" d="'+months.map((m,i)=>`M${L+step*i+3} ${y(m.target)}H${L+step*(i+1)-3}`).join('')+'"/>';
+ svg+=`<text class="end-label" x="${R+6}" y="${y(months.at(-1).target)+4}" font-size="12">Target</text>`;
+ const ox=L+step*(Number(observed.slice(5,7))-1)+step*(Number(observed.slice(8,10))-1)/31;
+ if(observed.slice(0,4)===String(year))svg+=`<path class="chart-today" d="M${ox} ${T}V${B}"/>`;
+ const chart=el('monthChart');chart.innerHTML=svg;
+ el('monthLegend').innerHTML='<li class="bar" style="--series-color:var(--chart-actual)">Completed</li><li class="hatch">Booked (not yet attended)</li><li class="ref" style="--series-color:var(--chart-target)">Monthly target</li>';
+ const tot=months.reduce((n,m)=>n+m.completed+m.booked,0),tgt=months.reduce((n,m)=>n+m.target,0);
+ el('monthSummary').textContent=`${year}: ${fmtH(tot)} h completed or booked against ${fmtH(tgt)} h target`;
+ el('monthTable').innerHTML=table(['Month','Target (h)','Completed (h)','Booked (h)',...(forecastMode?['Expected from bookings (h)']:[])],
+  months.map(m=>[m.month,fmtH(m.target),fmtH(m.completed),fmtH(m.booked),...(forecastMode?[fmtH(m.expected)]:[])]));
+ const tip=el('monthTip');
+ chart.querySelectorAll('.month-hit').forEach(h=>{
+  h.onmousemove=()=>{const m=months[h.dataset.i];placeTip(tip,null,L+step*h.dataset.i+step/2,y(Math.max(m.target,m.completed+m.booked)),
+   `<b>${esc(new Date(m.month+'-01T00:00:00').toLocaleDateString(undefined,{month:'long',year:'numeric'}))}</b>Target ${fmtH(m.target)} h<br>Completed ${fmtH(m.completed)} h<br>Booked ${fmtH(m.booked)} h`+(m.expected!=null&&m.booked?`<br>Expected to attend ${fmtH(m.expected)} h`:''),chart)};
+  h.onmouseleave=()=>{tip.hidden=true};
+ });
 }
 async function load(){let d=el('date').value;const s=await api('/api/state'+(d?'?date='+d:''));if(d!==el('date').value)return;trackingFilters(s);el('date').value=s.date;el('snapshot').textContent='Attendance snapshot '+s.snapshot;el('mode').textContent=s.mode;const t=s.targets, sum=k=>t.reduce((a,b)=>a+b[k],0);el('actual').textContent=sum('actual')+' / '+sum('hours')+' hours';el('risk').textContent=s.forecast?new Set(t.filter(x=>x.gap>0).map(x=>x.driver_id)).size+' drivers below Moirai forecast target · '+sum('gap').toFixed(1)+' projected missing hours':s.forecast_error;
 el('generate').disabled=s.date<s.snapshot;
@@ -499,36 +689,9 @@ el('queue').textContent=s.pending+' calendar events awaiting sync';el('sync').di
 el('plans').innerHTML=s.plans.map((p,i)=>'<article><b>Option '+(i+1)+' · Score '+esc(p.score)+'</b><p>'+esc(p.alert)+'</p>'+changeList(p.changes)+
  '<button data-offer="'+esc(p.id)+'">Send for review</button> <button class="outline-button" data-override="'+esc(p.id)+'">Manual override</button></article>').join('')||'Generate options to review proposed changes.';}
 async function run(fn){try{await fn()}catch(e){message(e.message)}}
-function renderMonthlySeries(data) {
- const series = data.series;
- el('seriesNote').textContent = 'Attendance snapshot ' + data.snapshot +
-   '. The snapshot month may be partial. Booked hours are scheduled hours, and the annual forecast below estimates how many will be completed.';
- el('seriesTable').innerHTML = table(['Month', 'Target pace (h)', 'Completed (h)', 'Booked (h)'],
-   series.map(row => [row.month, row.target, row.completed ?? '—', row.booked]));
- const chart = el('seriesChart');
- if (!series.length) { chart.innerHTML = ''; return; }
- const peak = Math.max(1, ...series.flatMap(row => [row.target, row.completed ?? 0, row.booked]));
- const x = i => 60 + 714 * i / Math.max(1, series.length - 1);
- const y = value => 200 - 165 * value / peak;
- const grid = [0, .25, .5, .75, 1].map(f =>
-   '<path class="chart-grid" d="M60 ' + y(peak * f) + 'H774"/>' +
-   '<text x="52" y="' + (y(peak * f) + 4) + '" text-anchor="end" font-size="13">' + Math.round(peak * f) + '</text>');
- const dates = series.map((row, i) => i % 3 === 0 ?
-   '<text x="' + x(i) + '" y="223" text-anchor="middle" font-size="13">' + esc(row.month) + '</text>' : '');
- const lines = [['target', 'target', '5 4'], ['completed', 'actual', ''], ['booked', 'forecast', '8 4']].map(([key, style, dash]) => {
-   const points = series.flatMap((row, i) =>
-     row[key] === null || (key === 'booked' && row.month < data.snapshot.slice(0, 7)) ? [] : [[x(i), y(row[key])]]);
-   const path = '<polyline class="chart-' + style + '" fill="none" stroke-width="3" stroke-dasharray="' + dash +
-     '" points="' + points.map(pair => pair.join(',')).join(' ') + '"/>';
-   return path + points.map(([cx, cy]) => '<circle class="chart-' + style + '" cx="' + cx + '" cy="' + cy +
-     '" r="2.5" fill="var(--surface)"/>').join('');
- });
- chart.innerHTML = grid.concat(dates, lines).join('');
-}
 async function loadCalendar() {
  const data = await api('/api/calendar');
  el('calendar').setSchedule(data);
- renderMonthlySeries(data);
  return data;
 }
 el('calendar').addEventListener('calendar-plan', event => {

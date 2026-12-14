@@ -78,6 +78,13 @@ class Observability(unittest.TestCase):
         self.assertNotIn('lsv2_secret', json.dumps(status))
         with patch.dict(os.environ, {'LANGSMITH_TRACING': 'true', 'LANGSMITH_API_KEY': '', 'LANGCHAIN_API_KEY': ''}):
             self.assertFalse(observability.langsmith_status()['enabled'])
+        # A newline pasted into the dashboard field must not silently disable tracing.
+        with patch.dict(os.environ, {'LANGSMITH_TRACING': 'true\n', 'LANGSMITH_API_KEY': ' lsv2_x\n', 'LANGSMITH_PROJECT': 'p\n'}):
+            observability.normalize_env()
+            self.assertEqual(os.environ['LANGSMITH_TRACING'], 'true')
+            self.assertEqual(os.environ['LANGSMITH_API_KEY'], 'lsv2_x')
+            self.assertTrue(observability.langsmith_status()['enabled'])
+            self.assertEqual(observability.langsmith_status()['project'], 'p')
 
     def test_admin_routes_and_role_scoping(self):
         from app import Handler
