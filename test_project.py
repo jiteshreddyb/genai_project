@@ -85,6 +85,23 @@ class Workflow(unittest.TestCase):
         with patch('planner.project',return_value=self.projection),patch.dict('os.environ',env),self.db:
             slow=plan_reviews.simulate(self.db,self.day,6,3,self.day,'admin',start_limit=-1)
         self.assertEqual((len(slow['rounds']),slow['stopped']),(1,'time_budget'))
+    def test_auto_apply_applies_plan_and_drafts_notice(self):
+        env=dict(OPENAI_API_KEY='',GROQ_API_KEY='',OLLAMA_BASE_URL='')
+        with patch('planner.project',return_value=self.projection),patch.dict('os.environ',env),self.db:
+            result=plan_reviews.auto_apply(self.db,self.day,6,self.day,'admin',audience='trainer')
+            message=result['message']
+            self.assertEqual(self.db.execute('select state from plan where id=?',(result['id'],)).fetchone()[0],'accepted')
+            self.assertEqual(message['audience'],'trainer')
+            self.assertIn('approved and applied',message['body'])
+            self.assertIn('net change',message['body'])
+            self.assertNotIn('Please review this training adjustment',message['body'])
+            self.assertLessEqual(len(message['title']),120)
+            self.assertLessEqual(len(message['body']),4000)
+            self.assertTrue(self.db.execute("select 1 from decision where kind='auto_applied'").fetchone())
+            actors={json.loads(r[0]).get('actor') for r in self.db.execute("select detail from decision where kind in ('accepted','participant_response')")}
+            self.assertEqual(actors,{'auto_apply:admin'})
+            with self.assertRaises(engine.Invalid):plan_reviews.auto_apply(self.db,self.day,6,self.day,'admin',audience='everyone')
+            with self.assertRaises(engine.Invalid):plan_reviews.auto_apply(self.db,self.day,6,self.day,'admin',pid='nope')
     def test_redistribute_to_underfilled_slot(self):
         target=next(t for t in self.targets if t['gap']>0 and self.db.execute(
             "select 1 from attendance a join session s on s.id=a.session_id where driver_id=? and course_id=? and s.start>=? and s.start<'2027' and status='booked'",

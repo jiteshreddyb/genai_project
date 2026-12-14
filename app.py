@@ -495,6 +495,7 @@ class Handler(BaseHTTPRequestHandler):
             body=json.loads(self.rfile.read(size))
             if not isinstance(body, dict):raise ValueError('Enter a JSON object.')
             db.execute('begin immediate')
+            notice=None
             if self.path=='/api/plan':
                 cutoff=body['date']
                 if cutoff<as_of:raise ValueError('Choose the snapshot date or later to plan.')
@@ -506,9 +507,33 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path=='/api/plan/override':
                 pid=plan_reviews.override(db,body.get('id'),body.get('actions'),body.get('reason'),as_of,user.get('subject'))
                 result={'id':pid}
+            elif self.path=='/api/auto-apply':
+                cutoff=body['date']
+                if cutoff<as_of:raise ValueError('Choose the snapshot date or later to apply a plan.')
+                result=plan_reviews.auto_apply(db,cutoff,body.get('n',6),as_of,user.get('subject'),body.get('id'),body.get('audience','all'))
+                notice=result.pop('message')
+            elif self.path=='/api/simulate':
+                cutoff=body['date']
+                if cutoff<as_of:raise ValueError('Choose the snapshot date or later to simulate.')
+                result=plan_reviews.simulate(db,cutoff,body.get('n',6),body.get('rounds',3),as_of,user.get('subject'))
+                if body.get('sync'):
+                    try:result['sync']=dict(status='synced',events=publish(db))
+                    except (ValueError,OSError) as err:result['sync']=dict(status='skipped',reason=str(err))
             elif self.path=='/api/sync':result={'synced':publish(db)}
             else:raise ValueError('Unknown route')
-            db.commit();self.send(200,result)
+            db.commit()
+            if notice:
+                # Messages live in the shared account database, so post after the plan transaction has committed.
+                try:
+                    with closing(connect(self.server.db_path)) as mdb, mdb:
+                        mdb.execute('begin immediate')
+                        cur=mdb.execute('insert into message(title,body,audience,created_by) values(?,?,?,?)',
+                                        (notice['title'],notice['body'],notice['audience'],user.get('subject')))
+                        audit(mdb,'message_published',{'id':cur.lastrowid,'audience':notice['audience'],'auto':True})
+                    result['message']=dict(status='published',id=cur.lastrowid,audience=notice['audience'])
+                except sqlite3.Error as err:
+                    result['message']=dict(status='failed',reason=str(err))
+            self.send(200,result)
         except Exception as err:
             db.rollback()
             with db:audit(db,'request_failed',dict(route=self.path,reason=str(err)))

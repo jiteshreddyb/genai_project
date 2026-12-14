@@ -1,9 +1,11 @@
 """Participant review and administrator revisions for redistribution plans."""
 import json
+from time import monotonic
 from uuid import uuid4
 
-from engine import audit, catalog, evaluate, require, rows
-from planner import current_plan_forecast, plan_forecast, trainer_alert
+from engine import audit, catalog, evaluate, require, rows, tracking
+from moirai_forecast import ForecastUnavailable
+from planner import accept, current_plan_forecast, plan_forecast, propose, trainer_alert
 
 
 def plan_by_id(db, pid):
@@ -134,3 +136,77 @@ def admin_reviews(db):
             where r.plan_id=? order by r.role,r.entity''', (plan['id'],))
         plan['changes'] = describe_actions(db, json.loads(plan['actions']))
     return plans
+
+
+def total_gap(db, cutoff, snapshot):
+    """Forecast shortfall hours and how many driver-course targets are short, with the planner's own forecast."""
+    try:
+        _, targets = current_plan_forecast(db, cutoff, snapshot)
+    except ForecastUnavailable:
+        targets, _ = tracking(db, cutoff, None)
+    return dict(hours=round(sum(t['gap'] for t in targets), 2), targets=sum(t['gap'] > 0 for t in targets))
+
+
+ROUND_START_LIMIT = 60  # seconds; the hosted gunicorn worker is killed at 180 s and one LLM round can take 150 s
+
+
+def approve_and_apply(db, pid, snapshot, by):
+    """Send a draft for review, approve it for every affected participant and apply it, all audited under `by`."""
+    offer(db, pid, snapshot, by)
+    reviewers = db.execute('select role,entity from plan_review where plan_id=?', (pid,)).fetchall()
+    for role, entity in reviewers:
+        respond(db, pid, dict(role=role, entity=entity, subject=by), 'approved')
+    accept(db, pid, snapshot, by)
+    return len(reviewers)
+
+
+def change_line(change):
+    start, end = change['destination']['start'], change['destination']['end']
+    where = f"{change['destination']['course']} with {change['destination']['trainer']} on {start[:10]}, {start[11:16]}–{end[11:16]}"
+    if change['kind'] == 'move':
+        source = change['source']
+        return f"• {change['driver']} moved from {source['course']} with {source['trainer']} on {source['start'][:10]} to {where}"
+    return f"• {change['driver']} {'added to a new' if change['kind'] == 'add' else 'booked into'} {where}"
+
+
+def auto_apply(db, cutoff, n, snapshot, actor, pid=None, audience='all'):
+    """Apply a plan without waiting for participant clicks and draft the Message Dashboard notice for it.
+    Uses plan `pid` if given, otherwise samples fresh options and takes the best. The caller publishes the notice."""
+    require(audience in ('all', 'trainer', 'trainee'), 'Choose all, trainer, or trainee')
+    by = f'auto_apply:{actor}'
+    if pid is None:
+        plans = propose(db, cutoff, n, snapshot)
+        require(plans, 'No valid plan was found for this date.')
+        pid = plans[0]['id']
+    plan = plan_by_id(db, pid)
+    changes = describe_actions(db, json.loads(plan['actions']))
+    reviewers = approve_and_apply(db, pid, snapshot, by)
+    audit(db, 'auto_applied', dict(id=pid, actor=by, reviewers=reviewers, audience=audience))
+    body = 'These schedule changes were approved and applied:\n' + '\n'.join(map(change_line, changes)) + '\n\n' + plan['alert'].replace('Please review this training adjustment. ', '')
+    return dict(id=pid, score=plan['score'], changes=len(changes), reviewers=reviewers, alert=plan['alert'],
+                message=dict(title=f"Training schedule updated for {plan['cutoff']}", body=body, audience=audience))
+
+
+def simulate(db, cutoff, n, rounds, snapshot, actor, start_limit=ROUND_START_LIMIT):
+    """Demo run: sample plans, send the best for review, approve as every affected participant, apply it.
+    Uses the normal offer/respond/accept paths, so every step is checked and audited under a simulation actor."""
+    require(type(rounds) is int and 1 <= rounds <= 5, 'Use 1–5 rounds')
+    by = f'simulation:{actor}'
+    before, done, stopped = total_gap(db, cutoff, snapshot), [], 'rounds_complete'
+    started = monotonic()
+    for _ in range(rounds):
+        if done and monotonic() - started > start_limit:
+            stopped = 'time_budget'
+            break
+        plans = propose(db, cutoff, n, snapshot)
+        if not plans:
+            stopped = 'no_valid_plan'
+            break
+        best = plans[0]
+        reviewers = approve_and_apply(db, best['id'], snapshot, by)
+        done.append(dict(id=best['id'], score=best['score'], expected_hours=best['expected_hours'],
+                         changes=len(best['actions']), moves=best['moves'], new_sessions=best['new_sessions'],
+                         burden_gap=best['burden_gap'], reviewers=reviewers, alert=best['alert']))
+    audit(db, 'simulation', dict(actor=by, cutoff=cutoff, rounds=len(done), stopped=stopped))
+    return dict(rounds=done, stopped=stopped, before=before, after=total_gap(db, cutoff, snapshot))
+
